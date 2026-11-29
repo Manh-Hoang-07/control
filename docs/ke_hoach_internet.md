@@ -50,6 +50,37 @@ CGNAT hoặc NAT khó, tự host ở nhà có thể không truy cập được t
 
 ## Giai đoạn 1 — Chuẩn bị endpoint và WSS
 
+### Cài nhanh trên VPS Ubuntu
+
+Repo có script `deploy/vps/install-ubuntu.sh` để tự cài signaling, web client,
+Caddy HTTPS/WSS và coturn trên Ubuntu amd64/arm64. Trước khi chạy:
+
+1. Tạo DNS A record cho domain trỏ **trực tiếp** tới IPv4 VPS; không bật proxy
+   CDN cho domain này vì coturn cần địa chỉ VPS thật.
+2. Tải script từ repo, đọc nội dung rồi chạy bằng root:
+
+   ```bash
+   curl -fsSLo install-remotedesk-vps.sh \
+     https://raw.githubusercontent.com/Manh-Hoang-07/control/main/deploy/vps/install-ubuntu.sh
+   less install-remotedesk-vps.sh
+   sudo bash install-remotedesk-vps.sh remote.example.com
+   ```
+
+3. Mở ở firewall của nhà cung cấp VPS: TCP 80/443, UDP/TCP 3478 và UDP
+   49160-49200. Script không tự đổi firewall để tránh khóa quyền SSH.
+4. Kiểm tra `https://remote.example.com/healthz` trả `ok`, rồi xem trạng thái
+   bằng `systemctl status remotedesk-signaling remotedesk-turn caddy`.
+
+Script tự lấy mã nguồn từ nhánh `main`, cài Go đúng phiên bản trong `go.mod`,
+build signaling, tạo khóa TURN ngẫu nhiên và cài các dịch vụ systemd. Registry
+Host nằm ở `/var/lib/remotedesk/hosts.json`; secret TURN nằm trong
+`/etc/remotedesk/` và không được đưa lên GitHub. Nếu đã có cấu hình Caddy/Coturn
+khác, script dừng thay vì ghi đè một số cấu hình đang có.
+
+Lưu ý: signaling hiện chưa có tài khoản hoặc mã mời quản trị Host. Chỉ đưa lên
+Internet khi bạn chấp nhận giới hạn này và dùng cho phạm vi tin cậy; chưa nên
+coi đây là dịch vụ public nhiều người dùng.
+
 1. Chọn điểm signaling có thể truy cập công khai: VPS, máy chủ/NAS tại nhà có
    public IP, hoặc dịch vụ hạ tầng phù hợp. Nếu tự host tại nhà, kiểm tra CGNAT
    và cấu hình port forwarding. Trỏ tên miền, ví dụ `remote.example.com`, tới
