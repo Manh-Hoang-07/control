@@ -4,7 +4,7 @@ set -Eeuo pipefail
 trap 'printf "Lỗi ở dòng %s. Kiểm tra log bằng journalctl -u remotedesk-signaling -u remotedesk-turn -u caddy.\n" "$LINENO" >&2' ERR
 
 readonly REPO_URL="https://github.com/Manh-Hoang-07/control.git"
-readonly ROOT_DIR="/opt/remotedesk"
+readonly ROOT_DIR="/var/opt/remotedesk"
 readonly SOURCE_DIR="${ROOT_DIR}/source"
 readonly WEB_DIR="${ROOT_DIR}/web"
 readonly DATA_DIR="/var/lib/remotedesk"
@@ -95,7 +95,7 @@ fi
 install -d -o root -g root -m 0755 "${ROOT_DIR}"
 install -d -o root -g root -m 0755 "${WEB_DIR}"
 install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 0750 "${DATA_DIR}"
-install -d -o root -g root -m 0755 /opt/remotedesk/toolchains
+install -d -o root -g root -m 0755 "${ROOT_DIR}/toolchains"
 install -d -o root -g root -m 0755 /etc/remotedesk
 
 if [[ -d "${SOURCE_DIR}/.git" ]]; then
@@ -111,7 +111,7 @@ if [[ ! "${GO_VERSION}" =~ ^1\.[0-9]+\.[0-9]+$ ]]; then
     fail "Không đọc được phiên bản Go hợp lệ từ server/signaling/go.mod."
 fi
 
-GOROOT="/opt/remotedesk/toolchains/go${GO_VERSION}"
+GOROOT="${ROOT_DIR}/toolchains/go${GO_VERSION}"
 if [[ ! -x "${GOROOT}/bin/go" ]]; then
     GO_ARCHIVE="/var/tmp/remotedesk-go${GO_VERSION}-linux-${GO_ARCH}.tar.gz"
     curl --retry 3 -fsSLo "${GO_ARCHIVE}" \

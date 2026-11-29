@@ -77,14 +77,14 @@ bị dịch vụ khác chiếm. Trước khi chạy:
    bằng `systemctl status remotedesk-signaling remotedesk-turn nginx`.
 
 Script tự lấy mã nguồn từ nhánh `main`, cài Go đúng phiên bản trong `go.mod`,
-build signaling, tạo khóa TURN ngẫu nhiên và cài các dịch vụ systemd. Với
-Nginx, cấu hình mới được đặt riêng tại `/etc/nginx/conf.d/remotedesk.conf`,
-chuyển HTTPS/WSS về `127.0.0.1:8080` và không thay virtual host hiện hữu.
-Registry Host nằm ở `/var/lib/remotedesk/hosts.json`; signaling hiện chỉ lưu
-ID/hash khóa Host trong file này nên PostgreSQL không cần thiết và installer
-không cài/sửa DB. Secret TURN nằm trong `/etc/remotedesk/` và không được đưa lên
-GitHub. Nếu gặp cấu hình Nginx/Caddy/Coturn không tương thích, script dừng thay
-vì tự ghi đè.
+build signaling, tạo khóa TURN ngẫu nhiên và cài các dịch vụ systemd. Mã nguồn,
+binary, web client và Go được cài ở `/var/opt/remotedesk`. Với Nginx, cấu hình
+mới được đặt riêng tại `/etc/nginx/conf.d/remotedesk.conf`, chuyển HTTPS/WSS về
+`127.0.0.1:8080` và không thay virtual host hiện hữu. Registry Host nằm ở
+`/var/lib/remotedesk/hosts.json`; signaling hiện chỉ lưu ID/hash khóa Host
+trong file này nên PostgreSQL không cần thiết và installer không cài/sửa DB.
+Secret TURN nằm trong `/etc/remotedesk/` và không được đưa lên GitHub. Nếu gặp
+cấu hình Nginx/Caddy/Coturn không tương thích, script dừng thay vì tự ghi đè.
 
 Lưu ý: signaling hiện chưa có tài khoản hoặc mã mời quản trị Host. Chỉ đưa lên
 Internet khi bạn chấp nhận giới hạn này và dùng cho phạm vi tin cậy; chưa nên
