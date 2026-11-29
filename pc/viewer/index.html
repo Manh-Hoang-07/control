@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0b0d12">
+  <title>RemoteDesk</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="connect" class="view">
+    <form id="connect-form" class="card" autocomplete="off">
+      <h1>RemoteDesk</h1>
+      <p class="sub">Điều khiển máy tính Windows từ xa</p>
+      <label>ID máy tính
+        <input id="host-id" inputmode="numeric" required placeholder="123456789">
+      </label>
+      <label>Mật khẩu
+        <input id="password" type="password" required autocomplete="off">
+      </label>
+      <details>
+        <summary>Máy chủ</summary>
+        <label>Signaling URL
+          <input id="server" spellcheck="false">
+        </label>
+      </details>
+      <button type="submit" id="btn-connect">Kết nối</button>
+      <p id="status" role="status"></p>
+    </form>
+  </main>
+
+  <section id="session" class="view" hidden>
+    <div id="stage">
+      <div id="layer">
+        <video id="video" autoplay playsinline muted disablepictureinpicture></video>
+        <div id="cursor"></div>
+      </div>
+    </div>
+
+    <pre id="stats" hidden></pre>
+
+    <nav id="toolbar">
+      <button id="btn-mode" type="button">🖱 Touchpad</button>
+      <button id="btn-keyboard" type="button" title="Bàn phím">⌨</button>
+      <button id="btn-file-send" type="button" title="Gửi file lên máy này">⬆ File</button>
+      <button id="btn-file-get" type="button" title="Lấy file từ máy này">⬇ File</button>
+      <button id="btn-clipboard-send" type="button" title="Gửi clipboard tới máy này">📋→</button>
+      <button id="btn-clipboard-get" type="button" title="Đọc clipboard máy này">←📋</button>
+      <button id="btn-zoom" type="button" title="Bỏ phóng to">1:1</button>
+      <button id="btn-fullscreen" type="button" title="Toàn màn hình">⛶</button>
+      <button id="btn-stats" type="button" title="Thống kê">📊</button>
+      <button id="btn-disconnect" type="button" class="danger" title="Ngắt kết nối">✕</button>
+    </nav>
+
+    <input id="file-upload" type="file" hidden>
+    <div id="transfer-status" hidden role="status">
+      <span id="transfer-message"></span>
+      <a id="transfer-download" hidden>Nhấn để lưu file nhận được</a>
+    </div>
+
+    <div id="keys" hidden>
+      <button type="button" data-action="kbd">abc</button>
+      <button type="button" data-key="Esc">Esc</button>
+      <button type="button" data-key="Tab">Tab</button>
+      <button type="button" data-key="Ctrl" data-sticky>Ctrl</button>
+      <button type="button" data-key="Alt" data-sticky>Alt</button>
+      <button type="button" data-key="Shift" data-sticky>Shift</button>
+      <button type="button" data-key="Win">⊞</button>
+      <button type="button" data-key="Left">←</button>
+      <button type="button" data-key="Up">↑</button>
+      <button type="button" data-key="Down">↓</button>
+      <button type="button" data-key="Right">→</button>
+      <button type="button" data-key="Delete">Del</button>
+      <button type="button" data-key="Home">Home</button>
+      <button type="button" data-key="End">End</button>
+      <button type="button" data-key="PageUp">PgUp</button>
+      <button type="button" data-key="PageDown">PgDn</button>
+      <button type="button" data-key="F1">F1</button>
+      <button type="button" data-key="F2">F2</button>
+      <button type="button" data-key="F3">F3</button>
+      <button type="button" data-key="F4">F4</button>
+      <button type="button" data-key="F5">F5</button>
+      <button type="button" data-key="F6">F6</button>
+      <button type="button" data-key="F7">F7</button>
+      <button type="button" data-key="F8">F8</button>
+      <button type="button" data-key="F9">F9</button>
+      <button type="button" data-key="F10">F10</button>
+      <button type="button" data-key="F11">F11</button>
+      <button type="button" data-key="F12">F12</button>
+      <button type="button" data-action="cad">Ctrl+Alt+Del</button>
+    </div>
+
+    <textarea id="kbd-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Bàn phím"></textarea>
+  </section>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

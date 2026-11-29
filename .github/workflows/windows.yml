@@ -1,0 +1,78 @@
+name: Windows Host & Server
+
+on:
+  push:
+    paths:
+      - "pc/**"
+      - "server/**"
+      - ".github/workflows/windows.yml"
+  pull_request:
+    paths:
+      - "pc/**"
+      - "server/**"
+  workflow_dispatch:
+
+jobs:
+  host:
+    runs-on: windows-latest
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Đọc baseline vcpkg
+        id: baseline
+        shell: pwsh
+        run: |
+          $b = (Get-Content pc/host/vcpkg.json | ConvertFrom-Json).'builtin-baseline'
+          "commit=$b" >> $env:GITHUB_OUTPUT
+
+      - name: Cache thư viện vcpkg
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ steps.baseline.outputs.commit }}-${{ hashFiles('pc/host/vcpkg.json') }}
+
+      - name: Cài vcpkg đúng baseline
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          git clone https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP\vcpkg"
+          git -C "$env:RUNNER_TEMP\vcpkg" checkout ${{ steps.baseline.outputs.commit }}
+          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S pc/host -B pc/host/build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake"
+
+      - name: Build
+        run: cmake --build pc/host/build --config Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remotedesk-host-windows-x64
+          path: |
+            pc/host/build/Release/remotedesk-host.exe
+            pc/host/run-host-local.cmd
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/signaling/go.mod
+          cache-dependency-path: server/signaling/go.sum
+
+      - name: Build signaling server
+        working-directory: server/signaling
+        run: |
+          go vet ./...
+          GOOS=linux GOARCH=amd64 go build -o dist/signaling-linux-amd64 .
+          GOOS=windows GOARCH=amd64 go build -o dist/signaling-windows-amd64.exe .
+          mkdir -p dist/web && cp -r ../../pc/viewer/* dist/web/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signaling-server
+          path: server/signaling/dist

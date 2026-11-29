@@ -1,0 +1,50 @@
+name: iOS
+
+on:
+  push:
+    paths:
+      - "mobile/ios/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "mobile/ios/**"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cài XcodeGen
+        run: brew install xcodegen
+
+      - name: Sinh Xcode project
+        working-directory: mobile/ios
+        run: xcodegen generate
+
+      - name: Build (chưa ký)
+        working-directory: mobile/ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project RemoteDesk.xcodeproj \
+            -scheme RemoteDesk \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Đóng gói IPA chưa ký
+        working-directory: mobile/ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/RemoteDesk.app Payload/
+          zip -qr RemoteDesk-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RemoteDesk-ios-unsigned
+          path: mobile/ios/RemoteDesk-unsigned.ipa

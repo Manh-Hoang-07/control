@@ -1,0 +1,24 @@
+# Build output
+build/
+out/
+pc/host/build/
+pc/host/out/
+vcpkg_installed/
+
+# Go
+server/signaling/signaling
+server/signaling/*.exe
+server/signaling/data/
+
+# iOS
+mobile/ios/*.xcodeproj
+mobile/ios/build/
+mobile/ios/DerivedData/
+*.ipa
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+.DS_Store

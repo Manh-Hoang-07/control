@@ -1,0 +1,53 @@
+# XcodeGen: sinh RemoteDesk.xcodeproj từ file này (chạy trên macOS / GitHub Actions).
+#   brew install xcodegen && xcodegen generate
+name: RemoteDesk
+options:
+  bundleIdPrefix: com.remotedesk
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    from: "125.0.0"
+
+targets:
+  RemoteDesk:
+    type: application
+    platform: iOS
+    sources:
+      - path: RemoteDesk
+    dependencies:
+      - package: WebRTC
+    scheme: {}
+    info:
+      path: RemoteDesk/Info.plist
+      properties:
+        CFBundleDisplayName: RemoteDesk
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: Kết nối tới máy tính và máy chủ trong mạng nội bộ.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.remotedesk.app
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_BITCODE: NO
+        CODE_SIGN_STYLE: Automatic
