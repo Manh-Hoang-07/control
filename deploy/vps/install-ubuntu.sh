@@ -53,17 +53,36 @@ if systemctl is-active --quiet coturn.service; then
     fail "coturn.service đang chạy sẵn. Dừng/đổi cấu hình dịch vụ TURN hiện tại trước khi cài."
 fi
 
+if systemctl is-active --quiet nginx.service; then
+    HTTP_FRONTEND="nginx"
+elif systemctl is-active --quiet caddy.service; then
+    HTTP_FRONTEND="caddy"
+elif ss -H -ltn '( sport = :80 or sport = :443 )' 2>/dev/null | grep -q .; then
+    fail "Cổng 80/443 đang được dịch vụ khác sử dụng; script chỉ tự cấu hình Nginx hoặc Caddy."
+else
+    HTTP_FRONTEND="caddy"
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl git gnupg openssl
+apt-get install -y ca-certificates curl git openssl coturn
 
-install -d -m 0755 /usr/share/keyrings
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
-    | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
-    -o /etc/apt/sources.list.d/caddy-stable.list
-apt-get update
-apt-get install -y caddy coturn
+if systemctl is-active --quiet coturn.service; then
+    systemctl stop coturn.service
+fi
+
+if [[ "${HTTP_FRONTEND}" == "nginx" ]]; then
+    apt-get install -y certbot
+else
+    apt-get install -y gnupg
+    install -d -m 0755 /usr/share/keyrings
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+        | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+        -o /etc/apt/sources.list.d/caddy-stable.list
+    apt-get update
+    apt-get install -y caddy
+fi
 
 if ! id -u "${SERVICE_USER}" >/dev/null 2>&1; then
     useradd --system --user-group --home-dir "${DATA_DIR}" --no-create-home \
@@ -218,20 +237,119 @@ ReadWritePaths=${DATA_DIR}
 WantedBy=multi-user.target
 EOF
 
-CADDYFILE="/etc/caddy/Caddyfile"
-install -d -o root -g root -m 0755 /etc/caddy
-touch "${CADDYFILE}"
-if grep -q '^# BEGIN REMOTEDESK ' "${CADDYFILE}"; then
-    if ! grep -Fxq "# BEGIN REMOTEDESK ${DOMAIN}" "${CADDYFILE}"; then
-        fail "Caddyfile đã có cấu hình RemoteDesk cho domain khác; hãy kiểm tra thủ công."
+if [[ "${HTTP_FRONTEND}" == "nginx" ]]; then
+    NGINX_CONFIG_DUMP="$(nginx -T 2>&1)" || fail "Nginx hiện tại có cấu hình lỗi; chưa thay đổi cấu hình."
+    if ! grep -Fq 'include /etc/nginx/conf.d/*.conf;' <<< "${NGINX_CONFIG_DUMP}"; then
+        fail "Nginx không include /etc/nginx/conf.d/*.conf; hãy cấu hình reverse proxy thủ công."
     fi
-elif grep -Fq "${DOMAIN}" "${CADDYFILE}"; then
-    fail "Caddyfile đã nhắc tới ${DOMAIN}; hãy kiểm tra cấu hình hiện có trước khi thêm."
+
+    NGINX_SITE="/etc/nginx/conf.d/remotedesk.conf"
+    if [[ -e "${NGINX_SITE}" ]] && ! grep -q '^# Managed by RemoteDesk installer$' "${NGINX_SITE}"; then
+        fail "${NGINX_SITE} đã tồn tại và không do RemoteDesk quản lý; giữ nguyên."
+    fi
+    if [[ ! -e "${NGINX_SITE}" ]] && grep -Fq "${DOMAIN}" <<< "${NGINX_CONFIG_DUMP}"; then
+        fail "Nginx đã có cấu hình nhắc tới ${DOMAIN}; kiểm tra trước khi thêm virtual host."
+    fi
+
+    LE_WEBROOT="/var/www/letsencrypt"
+    install -d -o root -g root -m 0755 "${LE_WEBROOT}"
+    CERT_FULLCHAIN="/etc/letsencrypt/live/${DOMAIN}/fullchain.pem"
+    CERT_PRIVATE_KEY="/etc/letsencrypt/live/${DOMAIN}/privkey.pem"
+    if [[ ! -e "${NGINX_SITE}" || ! -s "${CERT_FULLCHAIN}" || ! -s "${CERT_PRIVATE_KEY}" ]]; then
+        cat > "${NGINX_SITE}" <<EOF
+# Managed by RemoteDesk installer
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${LE_WEBROOT};
+    }
+
+    location / {
+        return 404;
+    }
+}
+EOF
+        nginx -t
+        systemctl reload nginx.service
+    fi
+    certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
+        --keep-until-expiring --webroot --webroot-path "${LE_WEBROOT}" -d "${DOMAIN}"
+
+    cat > "${NGINX_SITE}" <<EOF
+# Managed by RemoteDesk installer
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${LE_WEBROOT};
+    }
+
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    server_name ${DOMAIN};
+
+    ssl_certificate ${CERT_FULLCHAIN};
+    ssl_certificate_key ${CERT_PRIVATE_KEY};
+
+    location /ws {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 86400s;
+        proxy_buffering off;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+EOF
+
+    RENEWAL_HOOK="/etc/letsencrypt/renewal-hooks/deploy/remotedesk-reload-nginx"
+    install -d -o root -g root -m 0755 "$(dirname "${RENEWAL_HOOK}")"
+    cat > "${RENEWAL_HOOK}" <<'EOF'
+#!/bin/sh
+systemctl reload nginx.service
+EOF
+    chmod 0755 "${RENEWAL_HOOK}"
+
+    nginx -t
+    systemctl reload nginx.service
+    if systemctl list-unit-files certbot.timer --no-legend 2>/dev/null | grep -q '^certbot.timer'; then
+        systemctl enable --now certbot.timer
+    fi
 else
-    if [[ ! -e "${CADDYFILE}.before-remotedesk" ]]; then
-        cp -a "${CADDYFILE}" "${CADDYFILE}.before-remotedesk"
-    fi
-    cat >> "${CADDYFILE}" <<EOF
+    CADDYFILE="/etc/caddy/Caddyfile"
+    install -d -o root -g root -m 0755 /etc/caddy
+    touch "${CADDYFILE}"
+    if grep -q '^# BEGIN REMOTEDESK ' "${CADDYFILE}"; then
+        if ! grep -Fxq "# BEGIN REMOTEDESK ${DOMAIN}" "${CADDYFILE}"; then
+            fail "Caddyfile đã có cấu hình RemoteDesk cho domain khác; hãy kiểm tra thủ công."
+        fi
+    elif grep -Fq "${DOMAIN}" "${CADDYFILE}"; then
+        fail "Caddyfile đã nhắc tới ${DOMAIN}; hãy kiểm tra cấu hình hiện có trước khi thêm."
+    else
+        if [[ ! -e "${CADDYFILE}.before-remotedesk" ]]; then
+            cp -a "${CADDYFILE}" "${CADDYFILE}.before-remotedesk"
+        fi
+        cat >> "${CADDYFILE}" <<EOF
 
 # BEGIN REMOTEDESK ${DOMAIN}
 ${DOMAIN} {
@@ -239,17 +357,26 @@ ${DOMAIN} {
 }
 # END REMOTEDESK ${DOMAIN}
 EOF
+    fi
+
+    caddy validate --config "${CADDYFILE}" --adapter caddyfile
 fi
 
-caddy validate --config "${CADDYFILE}" --adapter caddyfile
 systemctl daemon-reload
-systemctl enable remotedesk-turn.service remotedesk-signaling.service caddy.service
+systemctl enable remotedesk-turn.service remotedesk-signaling.service
 systemctl restart remotedesk-turn.service remotedesk-signaling.service
-systemctl reload-or-restart caddy.service
+if [[ "${HTTP_FRONTEND}" == "caddy" ]]; then
+    systemctl enable caddy.service
+    systemctl reload-or-restart caddy.service
+fi
 
 if ! curl --retry 5 --retry-connrefused --retry-delay 2 -fsS \
     http://127.0.0.1:8080/healthz; then
     fail "Signaling chưa trả lời /healthz. Xem journalctl -u remotedesk-signaling."
+fi
+if [[ "${HTTP_FRONTEND}" == "nginx" ]] && ! curl --retry 5 --retry-connrefused \
+    --retry-delay 2 -fsS --resolve "${DOMAIN}:443:127.0.0.1" "https://${DOMAIN}/healthz"; then
+    fail "Nginx chưa chuyển HTTPS tới signaling hoặc chứng chỉ chưa hợp lệ."
 fi
 
 printf '\nRemoteDesk VPS đã cài xong.\n'
@@ -257,10 +384,19 @@ printf 'Trang điều khiển: https://%s\n' "${DOMAIN}"
 printf 'WebSocket:        wss://%s/ws\n' "${DOMAIN}"
 printf 'Kiểm tra health:  https://%s/healthz\n' "${DOMAIN}"
 printf '\nMở thêm trong firewall của nhà cung cấp VPS:\n'
-printf '  TCP 80, TCP 443\n'
+if [[ "${HTTP_FRONTEND}" == "nginx" ]]; then
+    printf '  TCP 80/443 đã được Nginx dùng chung qua subdomain.\n'
+else
+    printf '  TCP 80, TCP 443\n'
+fi
 printf '  UDP/TCP 3478, UDP 49160-49200 (TURN)\n'
 printf 'Không mở TCP 8080 ra Internet; signaling chỉ nghe localhost.\n'
 printf 'Domain phải trỏ DNS trực tiếp tới VPS (không bật proxy CDN cho TURN).\n'
 printf 'Lưu ý: signaling hiện chưa có tài khoản/mã mời quản trị; chỉ mở public khi chấp nhận giới hạn này.\n'
-printf 'Kiểm tra dịch vụ: systemctl status remotedesk-signaling remotedesk-turn caddy\n'
+if [[ "${HTTP_FRONTEND}" == "nginx" ]]; then
+    printf 'PostgreSQL không bị thay đổi; registry ID được lưu ở %s/hosts.json.\n' "${DATA_DIR}"
+    printf 'Kiểm tra dịch vụ: systemctl status remotedesk-signaling remotedesk-turn nginx\n'
+else
+    printf 'Kiểm tra dịch vụ: systemctl status remotedesk-signaling remotedesk-turn caddy\n'
+fi
 printf 'Log signaling:   journalctl -u remotedesk-signaling -f\n'
