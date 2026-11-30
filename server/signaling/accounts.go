@@ -438,13 +438,16 @@ func (h *hub) handleCreatePairCode(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, http.StatusMethodNotAllowed, "method-not-allowed")
 		return
 	}
-	if !h.allowAccountAttempt(r) {
-		writeAuthError(w, http.StatusTooManyRequests, "rate-limited")
-		return
-	}
 	session, ok := h.accountSessionFromRequest(r)
 	if !ok {
 		writeAuthError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	h.mu.Lock()
+	allowed := h.allowAccountAction(session.AccountID)
+	h.mu.Unlock()
+	if !allowed {
+		writeAuthError(w, http.StatusTooManyRequests, "rate-limited")
 		return
 	}
 	code, err := newPairCode()

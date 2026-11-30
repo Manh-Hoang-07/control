@@ -40,22 +40,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 /// Trình bày SessionViewController bằng UIKit (không qua fullScreenCover của SwiftUI) để
 /// prefersHomeIndicatorAutoHidden, hướng ngang và cử chỉ mép màn hình có hiệu lực.
 enum SessionPresenter {
+    /// Luôn gọi `onEnd` đúng một lần, kể cả khi không mở được màn hình điều khiển.
     static func present(_ config: SessionConfig, onEnd: @escaping (String) -> Void) {
         guard let root = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .flatMap({ $0.windows })
-            .first(where: { $0.isKeyWindow })?.rootViewController else { return }
+            .first(where: { $0.isKeyWindow })?.rootViewController else {
+            onEnd("Lỗi: Không mở được màn hình điều khiển")
+            return
+        }
         var top = root
-        while let presented = top.presentedViewController { top = presented }
+        while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
 
         AppDelegate.lockOrientation(.landscape, rotateTo: .landscapeRight)
+        var finished = false
         var controller: SessionViewController?
         controller = SessionViewController(config: config) { reason in
             DispatchQueue.main.async {
+                guard !finished else { return }
+                finished = true
                 AppDelegate.lockOrientation(.portrait, rotateTo: .portrait)
-                controller?.dismiss(animated: true)
+                // Chỉ báo "đã kết thúc" sau khi dismiss xong, để lần vào lại không bị chặn
+                // bởi màn hình cũ đang đóng dở.
+                if let controller, controller.presentingViewController != nil {
+                    controller.dismiss(animated: true) { onEnd(reason) }
+                } else {
+                    onEnd(reason)
+                }
                 controller = nil
-                onEnd(reason)
             }
         }
         top.present(controller!, animated: true)

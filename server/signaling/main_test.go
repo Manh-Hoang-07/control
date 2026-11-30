@@ -205,3 +205,18 @@ func TestHostAndViewerReceiveSameSessionICE(t *testing.T) {
 		t.Fatal("Host and Viewer received different ICE configuration")
 	}
 }
+
+func TestAccountActionsDoNotShareIPLimit(t *testing.T) {
+	h := &hub{attempts: map[string][]time.Time{}}
+	for i := 0; i < maxAttemptsPerMinute+5; i++ {
+		if !h.allowAccountAction("acc") {
+			t.Fatalf("account action %d should be allowed", i+1)
+		}
+	}
+	for i := 0; i < maxAttemptsPerMinute; i++ {
+		h.allow("192.0.2.1")
+	}
+	if !h.allowAccountAction("acc") {
+		t.Fatal("exhausting the per-IP limit must not block signed-in account actions")
+	}
+}

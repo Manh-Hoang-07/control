@@ -125,6 +125,7 @@ type hub struct {
 	pairCodes            map[string]accountPairCode
 	attempts             map[string][]time.Time
 	registrationAttempts map[string][]time.Time
+	accountAttempts      map[string][]time.Time
 	hostKeys             map[string]string
 	accounts             accountStore
 	registryPath         string
@@ -141,6 +142,7 @@ var idPattern = regexp.MustCompile(`^[0-9]{6,12}$`)
 const (
 	maxAttemptsPerMinute          = 10
 	maxHostRegistrationsPerMinute = 30
+	maxAccountActionsPerMinute    = 60
 	writeTimeout                  = 10 * time.Second
 	pingInterval                  = 20 * time.Second
 	turnCredentialTTL             = 24 * time.Hour
@@ -247,6 +249,7 @@ func main() {
 		pairCodes:            map[string]accountPairCode{},
 		attempts:             map[string][]time.Time{},
 		registrationAttempts: map[string][]time.Time{},
+		accountAttempts:      map[string][]time.Time{},
 		hostKeys:             hostKeys,
 		accounts:             accounts,
 		registryPath:         *registryPath,
@@ -505,16 +508,19 @@ func (h *hub) handle(p *peer, m msg) {
 			send(p, msg{"type": "rejected", "reason": "bad-request"})
 			return
 		}
-		if !h.allow(p.ip) {
-			send(p, msg{"type": "rejected", "reason": "rate-limited"})
-			return
-		}
 		if p.accountID != "" {
 			account, ok := h.accountSessionForHashLocked(p.accountTokenHash)
 			if !ok || account.AccountID != p.accountID {
 				send(p, msg{"type": "rejected", "reason": "unauthorized"})
 				return
 			}
+			if !h.allowAccountAction(p.accountID) {
+				send(p, msg{"type": "rejected", "reason": "rate-limited"})
+				return
+			}
+		} else if !h.allow(p.ip) {
+			send(p, msg{"type": "rejected", "reason": "rate-limited"})
+			return
 		}
 		host := h.hosts[str(m["id"])]
 		if host == nil {
@@ -530,6 +536,13 @@ func (h *hub) handle(p *peer, m msg) {
 				return
 			}
 			accountAuthorized = true
+			// Người dùng vào lại ngay sau khi thoát: kết thúc phiên cũ của chính tài khoản này
+			// (có thể còn sót do tin "bye" chưa tới) thay vì báo Host bận.
+			for _, old := range host.sessions {
+				if old.viewer != nil && old.viewer != p && old.viewer.accountID == p.accountID {
+					h.endSession(old, true, true)
+				}
+			}
 		} else if p.accountID != "" {
 			send(p, msg{"type": "rejected", "reason": "not-paired"})
 			return
@@ -650,6 +663,16 @@ func (h *hub) allow(ip string) bool {
 	now := time.Now()
 	h.pruneAttempts(now)
 	return allowAttempt(h.attempts, ip, now, maxAttemptsPerMinute)
+}
+
+// allowAccountAction giới hạn thao tác của người dùng đã đăng nhập theo tài khoản (không dùng chung
+// bộ đếm theo IP vốn để chống dò mật khẩu, tránh tự chặn khi dùng bình thường).
+func (h *hub) allowAccountAction(accountID string) bool {
+	now := time.Now()
+	if h.accountAttempts == nil {
+		h.accountAttempts = map[string][]time.Time{}
+	}
+	return allowAttempt(h.accountAttempts, accountID, now, maxAccountActionsPerMinute)
 }
 
 func (h *hub) allowHostRegistration(ip string) bool {
