@@ -341,12 +341,31 @@ final class SessionViewController: UIViewController {
         menu.addAction(UIAlertAction(title: "Gửi clipboard tới máy nhận", style: .default) { [weak self] _ in
             self?.sendLocalClipboard()
         })
+        menu.addAction(UIAlertAction(title: "Gửi log chẩn đoán", style: .default) { [weak self] _ in
+            self?.shareDiagnosticLog()
+        })
         menu.addAction(UIAlertAction(title: "Đóng", style: .cancel))
         if let popover = menu.popoverPresentationController {
             popover.sourceView = view
             popover.sourceRect = CGRect(x: view.bounds.midX, y: view.safeAreaInsets.top + 24, width: 1, height: 1)
         }
         present(menu, animated: true)
+    }
+
+    private func shareDiagnosticLog() {
+        DiagnosticLog.shared.write("Người dùng xuất log · videoView \(videoView.frame) · videoSize \(videoSize)"
+                                   + " · track \(videoTrack != nil ? "có" : "chưa có")")
+        let files = DiagnosticLog.shared.exportFiles()
+        guard !files.isEmpty else {
+            showTransferStatus("Chưa có log chẩn đoán")
+            return
+        }
+        let share = UIActivityViewController(activityItems: files, applicationActivities: nil)
+        if let popover = share.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.safeAreaInsets.top + 24, width: 1, height: 1)
+        }
+        present(share, animated: true)
     }
 
     private func presentUploadPicker() {
@@ -693,6 +712,7 @@ extension SessionViewController: UITextFieldDelegate {
 
 extension SessionViewController: RTCVideoViewDelegate {
     func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
+        DiagnosticLog.shared.write("RTCMTLVideoView didChangeVideoSize \(Int(size.width))x\(Int(size.height))")
         DispatchQueue.main.async {
             guard size.width > 0, size.height > 0 else { return }
             self.videoSize = size
@@ -708,6 +728,7 @@ extension SessionViewController: PeerSessionDelegate {
     func peerSession(_ session: PeerSession, didReceiveVideoTrack track: RTCVideoTrack) {
         videoTrack = track
         track.add(videoView)
+        DiagnosticLog.shared.write("Gắn video track vào RTCMTLVideoView · frame \(videoView.frame)")
     }
 
     func peerSessionDidConnect(_ session: PeerSession) {

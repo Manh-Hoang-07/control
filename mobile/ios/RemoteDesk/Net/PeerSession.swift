@@ -74,11 +74,20 @@ final class PeerSession: NSObject {
     private var outgoingFileScoped = false
     private var outgoingWorkerRunning = false
 
+    // Chẩn đoán màn đen + tự phục hồi khi hình đứng (giống web client).
+    private let log = DiagnosticLog.shared
+    private let frameCounter = FrameCounter()
+    private var prevRendered = 0
+    private var frozenTicks = 0
+    private var statsTicks = 0
+
     // MARK: - vòng đời
 
     func connect(_ config: SessionConfig) {
         hostId = config.hostId
         authenticated = false
+        log.startSession(hostId: config.hostId)
+        log.write("Kết nối signaling \(config.server)")
         signaling.onMessage = { [weak self] m in self?.handleSignal(m) }
         signaling.onClose = { [weak self] error in
             guard let self, !self.connected else { return }  // P2P vẫn chạy khi signaling rớt
@@ -102,10 +111,13 @@ final class PeerSession: NSObject {
         channels.removeAll()
         pc?.close()
         pc = nil
+        log.write("Đóng phiên · tổng frame tới renderer: \(frameCounter.frames)")
+        log.stopSession()
     }
 
     private func finish(_ reason: String) {
         guard !ended else { return }
+        log.write("Kết thúc: \(reason)")
         close()
         delegate?.peerSession(self, didEndWith: reason)
     }
@@ -113,6 +125,9 @@ final class PeerSession: NSObject {
     // MARK: - signaling
 
     private func handleSignal(_ m: [String: Any]) {
+        if let type = m["type"] as? String, type != "signal" {
+            log.write("Signaling: \(type)\((m["reason"] as? String).map { " (\($0))" } ?? "")")
+        }
         switch m["type"] as? String {
         case "authenticated":
             guard !authenticated else { return }
@@ -159,6 +174,7 @@ final class PeerSession: NSObject {
         config.bundlePolicy = .maxBundle
         config.continualGatheringPolicy = .gatherContinually
 
+        log.write("Tạo PeerConnection · \(config.iceServers.count) ICE server")
         let created: RTCPeerConnection? = Self.factory.peerConnection(with: config, constraints: constraints, delegate: self)
         guard let created else {
             finish("Không tạo được kết nối WebRTC")
@@ -171,10 +187,12 @@ final class PeerSession: NSObject {
         guard let pc else { return }
         if let sdp = d["sdp"] as? String {
             let type: RTCSdpType = (d["sdpType"] as? String) == "answer" ? .answer : .offer
+            log.write("SDP từ Host (\(type == .offer ? "offer" : "answer")) video: \(DiagnosticLog.videoSdpSummary(sdp))")
             pc.setRemoteDescription(RTCSessionDescription(type: type, sdp: sdp)) { [weak self] error in
                 DispatchQueue.main.async {
                     guard let self, let pc = self.pc else { return }
                     if let error {
+                        self.log.write("setRemoteDescription lỗi: \(error.localizedDescription)")
                         self.finish("SDP không hợp lệ: \(error.localizedDescription)")
                         return
                     }
@@ -193,10 +211,13 @@ final class PeerSession: NSObject {
     private func sendAnswer(_ pc: RTCPeerConnection) {
         pc.answer(for: constraints) { [weak self] answer, error in
             guard let answer, error == nil else {
+                DiagnosticLog.shared.write("Tạo answer lỗi: \(error?.localizedDescription ?? "?")")
                 DispatchQueue.main.async { self?.finish("Không tạo được answer") }
                 return
             }
-            pc.setLocalDescription(answer) { _ in
+            DiagnosticLog.shared.write("SDP answer của iOS video: \(DiagnosticLog.videoSdpSummary(answer.sdp))")
+            pc.setLocalDescription(answer) { error in
+                if let error { DiagnosticLog.shared.write("setLocalDescription lỗi: \(error.localizedDescription)") }
                 DispatchQueue.main.async {
                     self?.signaling.send(["type": "signal", "data": ["sdp": answer.sdp, "sdpType": "answer"]])
                 }
@@ -593,7 +614,9 @@ final class PeerSession: NSObject {
             if s.type == "candidate-pair", (s.values["nominated"] as? NSNumber)?.boolValue == true,
                (s.values["state"] as? String) == "succeeded" { pair = s }
         }
+        statsTicks += 1
         guard let v = video else {
+            if statsTicks <= 30 || statsTicks % 10 == 0 { log.write("Stats: chưa có inbound-rtp video") }
             delegate?.peerSession(self, stats: "Chưa nhận được thống kê video (inbound RTP)")
             return
         }
@@ -608,9 +631,33 @@ final class PeerSession: NSObject {
         var rtt = dcRtt
         if let pair, let r = pair.values["currentRoundTripTime"] as? NSNumber { rtt = r.doubleValue * 1000 }
         let size = "\(Int(num(v, "frameWidth")))x\(Int(num(v, "frameHeight")))"
-        let text = String(format: "%@  %.0f fps  %.1f Mbps\nRTT %@ ms · jitter buffer %.1f ms\nmất gói %.0f",
-                          size, fps, mbps, rtt.map { String(format: "%.0f", $0) } ?? "?", jbMs, num(v, "packetsLost"))
+        let rendered = frameCounter.frames
+        let renderFps = Double(rendered - prevRendered) / dt
+        prevRendered = rendered
+        let text = String(format: "%@  %.0f fps decoded · %.0f fps rendered\n%.1f Mbps · RTT %@ ms · jitter buffer %.1f ms\nmất gói %.0f",
+                          size, fps, renderFps, mbps, rtt.map { String(format: "%.0f", $0) } ?? "?", jbMs,
+                          num(v, "packetsLost"))
         delegate?.peerSession(self, stats: text)
+
+        // Hình đứng mà vẫn nhận dữ liệu: xin keyframe để phục hồi (giống web client).
+        let stalled = fps < 0.5 && mbps > 0.05
+        frozenTicks = stalled ? frozenTicks + 1 : 0
+        if frozenTicks >= 2 {
+            frozenTicks = 0
+            log.write("Hình đứng (decoded \(String(format: "%.1f", fps)) fps, \(String(format: "%.2f", mbps)) Mbps) → xin keyframe")
+            sendControl(["t": "keyframe"])
+        }
+
+        // 30 giây đầu ghi mỗi giây, sau đó 10 giây một lần; luôn ghi khi đang đứng hình.
+        if statsTicks <= 30 || statsTicks % 10 == 0 || stalled || renderFps < 0.5 {
+            let decoder = v.values["decoderImplementation"] as? String ?? "?"
+            log.write(String(format: "Stats %@ recv %.0f decoded %.0f (key %.0f) dropped %.0f rendered %ld · %.1f fps dec / %.1f fps render"
+                             + " · %.2f Mbps · lost %.0f · nack %.0f pli %.0f fir %.0f · decodeTime %.3fs · decoder %@ · RTT %@",
+                             size, num(v, "framesReceived"), num(v, "framesDecoded"), num(v, "keyFramesDecoded"),
+                             num(v, "framesDropped"), rendered, fps, renderFps, mbps, num(v, "packetsLost"),
+                             num(v, "nackCount"), num(v, "pliCount"), num(v, "firCount"), num(v, "totalDecodeTime"),
+                             decoder, rtt.map { String(format: "%.0f ms", $0) } ?? "?"))
+        }
     }
 
     // MARK: - message từ Host
@@ -687,6 +734,7 @@ extension PeerSession: RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        log.write("ICE state: \(newState.rawValue) (0 new,1 checking,2 connected,3 completed,4 failed,5 disconnected,6 closed)")
         DispatchQueue.main.async {
             switch newState {
             case .connected, .completed:
@@ -720,7 +768,9 @@ extension PeerSession: RTCPeerConnectionDelegate {
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver,
                         streams mediaStreams: [RTCMediaStream]) {
+        log.write("Nhận track: \(rtpReceiver.track?.kind ?? "nil") id \(rtpReceiver.track?.trackId ?? "?")")
         guard let track = rtpReceiver.track as? RTCVideoTrack else { return }
+        track.add(frameCounter)
         DispatchQueue.main.async { self.delegate?.peerSession(self, didReceiveVideoTrack: track) }
     }
 }

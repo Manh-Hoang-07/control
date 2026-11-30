@@ -83,15 +83,78 @@ void setBool(ICodecAPI* codec, const GUID& key, bool value, const char* name) {
     if (FAILED(hr)) log("  (encoder bỏ qua {}: {})", name, rd::hr(hr));
 }
 
-// Có NAL SPS (type 7) trong bitstream Annex B không?
-bool containsSps(const std::vector<std::byte>& d) {
-    for (size_t i = 0; i + 3 < d.size(); ++i) {
-        if (d[i] == std::byte{0} && d[i + 1] == std::byte{0} && d[i + 2] == std::byte{1}) {
-            if ((std::to_integer<uint8_t>(d[i + 3]) & 0x1F) == 7) return true;
-            i += 2;
-        }
+// Một NAL trong bitstream Annex B: [begin, end) là payload (không gồm start code).
+struct Nal {
+    size_t begin;
+    size_t end;
+    uint8_t type;
+};
+
+std::vector<Nal> splitAnnexB(const std::vector<std::byte>& d) {
+    std::vector<Nal> nals;
+    auto isStart = [&](size_t i) {
+        return i + 2 < d.size() && d[i] == std::byte{0} && d[i + 1] == std::byte{0} && d[i + 2] == std::byte{1};
+    };
+    size_t i = 0;
+    while (i < d.size() && !isStart(i)) ++i;
+    while (i < d.size()) {
+        const size_t begin = i + 3;
+        size_t j = begin;
+        while (j < d.size() && !isStart(j)) ++j;
+        // NAL luôn kết thúc bằng byte khác 0 (rbsp stop bit); các byte 0 cuối thuộc start code 4 byte kế tiếp.
+        size_t end = j;
+        while (end > begin && d[end - 1] == std::byte{0}) --end;
+        if (begin < end) nals.push_back({begin, end, static_cast<uint8_t>(std::to_integer<uint8_t>(d[begin]) & 0x1F)});
+        i = j;
     }
-    return false;
+    return nals;
+}
+
+std::string nalTypes(const std::vector<Nal>& nals) {
+    std::string s;
+    for (const Nal& n : nals) {
+        if (!s.empty()) s += ',';
+        s += std::to_string(n.type);
+    }
+    return s;
+}
+
+// Sắp keyframe thành SPS, PPS rồi các NAL còn lại (bỏ AUD). VideoToolbox trên iOS chỉ tạo được định dạng
+// video khi NAL đầu tiên là SPS và ngay sau là PPS; Chrome chấp nhận mọi thứ tự. Encoder phần cứng xuất
+// kiểu "AUD/SEI, SPS, PPS, IDR" vì vậy chạy được trên web nhưng iOS bị màn đen.
+std::vector<std::byte> normalizeKeyframe(const std::vector<std::byte>& frame,
+                                         const std::vector<std::byte>& sequenceHeader, std::string& before,
+                                         std::string& after) {
+    const std::vector<Nal> nals = splitAnnexB(frame);
+    const std::vector<Nal> header = splitAnnexB(sequenceHeader);
+    before = nalTypes(nals);
+
+    std::vector<std::byte> out;
+    out.reserve(frame.size() + sequenceHeader.size() + 16);
+    auto append = [&](const std::vector<std::byte>& src, const Nal& n) {
+        static constexpr std::byte kStart[] = {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
+        out.insert(out.end(), std::begin(kStart), std::end(kStart));
+        out.insert(out.end(), src.begin() + n.begin, src.begin() + n.end);
+    };
+    auto appendType = [&](const std::vector<std::byte>& src, const std::vector<Nal>& list, uint8_t type) {
+        bool any = false;
+        for (const Nal& n : list) {
+            if (n.type == type) {
+                append(src, n);
+                any = true;
+            }
+        }
+        return any;
+    };
+
+    // SPS/PPS lấy từ chính frame; thiếu thì lấy từ sequence header của media type.
+    if (!appendType(frame, nals, 7)) appendType(sequenceHeader, header, 7);
+    if (!appendType(frame, nals, 8)) appendType(sequenceHeader, header, 8);
+    for (const Nal& n : nals) {
+        if (n.type != 7 && n.type != 8 && n.type != 9) append(frame, n);
+    }
+    after = nalTypes(splitAnnexB(out));
+    return out;
 }
 
 std::string friendlyName(IMFActivate* act) {
@@ -170,7 +233,8 @@ bool H264Encoder::init(ID3D11Device* device, LUID adapterLuid, const Params& par
         log("BeginGetEvent lỗi {}", rd::hr(hr));
         return false;
     }
-    log("Encoder: {} {}x{} @{} fps, {} kbps", name_, params_.width, params_.height, params_.fps, params_.bitrateKbps);
+    log("Encoder: {} {}x{} @{} fps, {} kbps (H.264 Constrained Baseline Level 5.0)",
+        name_, params_.width, params_.height, params_.fps, params_.bitrateKbps);
     return true;
 }
 
@@ -210,31 +274,24 @@ bool H264Encoder::configure(IMFTransform* mft) {
         setU32(codec.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 33, "QualityVsSpeed");
     }
 
-    // Output type phải đặt trước input type.
-    const UINT32 profiles[] = {eAVEncH264VProfile_ConstrainedBase, eAVEncH264VProfile_Base, eAVEncH264VProfile_Main};
-    bool outputOk = false;
-    for (UINT32 profile : profiles) {
-        ComPtr<IMFMediaType> out;
-        MFCreateMediaType(&out);
-        out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-        out->SetUINT32(MF_MT_AVG_BITRATE, bps);
-        MFSetAttributeSize(out.Get(), MF_MT_FRAME_SIZE, params_.width, params_.height);
-        MFSetAttributeRatio(out.Get(), MF_MT_FRAME_RATE, params_.fps, 1);
-        MFSetAttributeRatio(out.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-        out->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-        out->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
-        out->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
-        out->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
-        out->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-        out->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
-        if (SUCCEEDED(mft->SetOutputType(outputId_, out.Get(), 0))) {
-            outputOk = true;
-            break;
-        }
-    }
-    if (!outputOk) {
-        log("  {} không nhận output type H.264", name_);
+    // SDP advertises constrained baseline level 5.0; keep encoder output on the same profile/level.
+    ComPtr<IMFMediaType> out;
+    MFCreateMediaType(&out);
+    out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+    out->SetUINT32(MF_MT_AVG_BITRATE, bps);
+    MFSetAttributeSize(out.Get(), MF_MT_FRAME_SIZE, params_.width, params_.height);
+    MFSetAttributeRatio(out.Get(), MF_MT_FRAME_RATE, params_.fps, 1);
+    MFSetAttributeRatio(out.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    out->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    out->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_ConstrainedBase);
+    out->SetUINT32(MF_MT_MPEG2_LEVEL, eAVEncH264VLevel5);
+    out->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    out->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    out->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    out->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+    if (FAILED(mft->SetOutputType(outputId_, out.Get(), 0))) {
+        log("  {} không nhận H.264 Constrained Baseline Level 5.0", name_);
         return false;
     }
 
@@ -355,9 +412,14 @@ bool H264Encoder::drainOutput(const std::function<void(EncodedFrame&&)>& onOutpu
             type->GetBlob(MF_MT_MPEG_SEQUENCE_HEADER, reinterpret_cast<UINT8*>(sequenceHeader_.data()), size, nullptr);
         }
     }
-    // Đảm bảo mỗi keyframe có SPS/PPS để bên nhận giải mã được ngay khi vào giữa luồng.
-    if (frame.keyframe && !sequenceHeader_.empty() && !containsSps(frame.data)) {
-        frame.data.insert(frame.data.begin(), sequenceHeader_.begin(), sequenceHeader_.end());
+    // Đảm bảo mỗi keyframe bắt đầu bằng SPS, PPS để bên nhận (nhất là iOS) giải mã được ngay khi vào giữa luồng.
+    if (frame.keyframe) {
+        std::string before, after;
+        frame.data = normalizeKeyframe(frame.data, sequenceHeader_, before, after);
+        if (keyframesLogged_ < 5) {
+            ++keyframesLogged_;
+            log("Keyframe NAL: [{}] -> [{}] ({} bytes)", before, after, frame.data.size());
+        }
     }
     onOutput(std::move(frame));
     return true;

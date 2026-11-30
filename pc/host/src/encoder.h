@@ -73,6 +73,7 @@ private:
     Params params_;
     std::string name_;
     std::vector<std::byte> sequenceHeader_;
+    int keyframesLogged_ = 0;
 
     std::function<void()> wake_;
     std::mutex queueMutex_;

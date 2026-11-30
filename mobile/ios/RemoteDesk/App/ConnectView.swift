@@ -39,6 +39,7 @@ private struct APIErrorResponse: Decodable {
 /// Đăng nhập tài khoản, ghép Host và chọn thiết bị để điều khiển.
 struct ConnectView: View {
     @AppStorage("server") private var server = "wss://remote.monmon.io.vn/ws"
+    @AppStorage("rememberedEmail") private var rememberedEmail = ""
     @State private var email = ""
     @State private var password = ""
     @State private var token = ""
@@ -47,18 +48,30 @@ struct ConnectView: View {
     @State private var pairCommand = ""
     @State private var status = ""
     @State private var busy = false
+    @State private var restoringSession = true
+    @State private var sessionRestoreStarted = false
     @State private var active: SessionConfig?
 
     var body: some View {
         NavigationView {
             Form {
-                if token.isEmpty {
+                if restoringSession {
+                    Section {
+                        HStack {
+                            ProgressView()
+                            Text("Đang khôi phục phiên đăng nhập…")
+                        }
+                    }
+                } else if token.isEmpty {
                     Section(header: Text("Tài khoản RemoteDesk")) {
                         TextField("Email", text: $email)
                             .keyboardType(.emailAddress)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         SecureField("Mật khẩu (ít nhất 12 ký tự)", text: $password)
+                        Text("Phiên đăng nhập được lưu an toàn trên thiết bị. Chọn Đăng xuất để xóa.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
                         HStack {
                             Button("Đăng nhập") {
                                 Task { await authenticate(register: false) }
@@ -147,6 +160,26 @@ struct ConnectView: View {
             }
             .ignoresSafeArea()
         }
+        .task {
+            await restoreSession()
+        }
+    }
+
+    @MainActor
+    private func restoreSession() async {
+        guard !sessionRestoreStarted else { return }
+        sessionRestoreStarted = true
+        defer { restoringSession = false }
+        email = rememberedEmail
+
+        do {
+            guard let savedToken = try KeychainTokenStore.load() else { return }
+            token = savedToken
+            accountEmail = rememberedEmail
+            await loadDevices()
+        } catch {
+            status = "Lỗi: Không thể khôi phục phiên đăng nhập: \(error.localizedDescription)"
+        }
     }
 
     @MainActor
@@ -166,8 +199,9 @@ struct ConnectView: View {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
             request.httpBody = try JSONSerialization.data(withJSONObject: [
-                "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+                "email": normalizedEmail,
                 "password": password
             ])
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -181,9 +215,20 @@ struct ConnectView: View {
             let result = try JSONDecoder().decode(AccountResponse.self, from: data)
             token = result.token
             accountEmail = result.account.email
+            rememberedEmail = result.account.email
+            email = result.account.email
             password = ""
             status = ""
+            var tokenSaveError: Error?
+            do {
+                try KeychainTokenStore.save(result.token)
+            } catch {
+                tokenSaveError = error
+            }
             await loadDevices()
+            if token == result.token, let tokenSaveError {
+                status = "Đã đăng nhập nhưng không thể lưu phiên trên thiết bị: \(tokenSaveError.localizedDescription)"
+            }
         } catch {
             status = "Lỗi: \(error.localizedDescription)"
         }
@@ -203,9 +248,8 @@ struct ConnectView: View {
             }
             guard http.statusCode == 200 else {
                 if http.statusCode == 401 {
-                    token = ""
-                    accountEmail = ""
-                    devices = []
+                    expireSession()
+                    return
                 }
                 let apiError = try? JSONDecoder().decode(APIErrorResponse.self, from: data)
                 throw APIClientError.server(serverErrorText(apiError?.error ?? "HTTP \(http.statusCode)"))
@@ -234,12 +278,11 @@ struct ConnectView: View {
                 throw APIClientError.invalidResponse
             }
             guard http.statusCode == 201 else {
-                let apiError = try? JSONDecoder().decode(APIErrorResponse.self, from: data)
                 if http.statusCode == 401 {
-                    token = ""
-                    accountEmail = ""
-                    devices = []
+                    expireSession()
+                    return
                 }
+                let apiError = try? JSONDecoder().decode(APIErrorResponse.self, from: data)
                 throw APIClientError.server(serverErrorText(apiError?.error ?? "HTTP \(http.statusCode)"))
             }
             let result = try JSONDecoder().decode(PairCodeResponse.self, from: data)
@@ -247,6 +290,20 @@ struct ConnectView: View {
             status = ""
         } catch {
             status = "Lỗi: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    private func expireSession() {
+        token = ""
+        accountEmail = ""
+        devices = []
+        pairCommand = ""
+        do {
+            try KeychainTokenStore.delete()
+            status = "Phiên đăng nhập hết hạn. Hãy đăng nhập lại."
+        } catch {
+            status = "Lỗi: Phiên đã hết hạn nhưng không xóa được token khỏi Keychain: \(error.localizedDescription)"
         }
     }
 
@@ -295,19 +352,35 @@ struct ConnectView: View {
         devices = []
         pairCommand = ""
         password = ""
+        email = rememberedEmail
         status = ""
-        guard let url, !tokenToRevoke.isEmpty else { return }
+
+        var warnings: [String] = []
         do {
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.setValue("Bearer \(tokenToRevoke)", forHTTPHeaderField: "Authorization")
-            let (_, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 204 else {
-                throw APIClientError.invalidResponse
-            }
+            try KeychainTokenStore.delete()
         } catch {
-            status = "Lỗi: Đã đăng xuất trên thiết bị này nhưng chưa thu hồi được phiên máy chủ: \(error.localizedDescription)"
+            warnings.append("Không xóa được phiên đã lưu trên thiết bị: \(error.localizedDescription)")
         }
+
+        if !tokenToRevoke.isEmpty {
+            guard let url else {
+                warnings.append("Không thu hồi được phiên trên máy chủ vì địa chỉ máy chủ không hợp lệ.")
+                status = "Lỗi: " + warnings.joined(separator: " ")
+                return
+            }
+            do {
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.setValue("Bearer \(tokenToRevoke)", forHTTPHeaderField: "Authorization")
+                let (_, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 204 else {
+                    throw APIClientError.invalidResponse
+                }
+            } catch {
+                warnings.append("Chưa thu hồi được phiên trên máy chủ: \(error.localizedDescription)")
+            }
+        }
+        if !warnings.isEmpty { status = "Lỗi: " + warnings.joined(separator: " ") }
     }
 }
 

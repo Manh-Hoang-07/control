@@ -53,7 +53,7 @@ void Session::start() {
 
     // ----- video track H.264 -----
     rtc::Description::Video media("video", rtc::Description::Direction::SendOnly);
-    media.addH264Codec(kPayloadType, "profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1");
+    media.addH264Codec(kPayloadType, "profile-level-id=42e032;packetization-mode=1;level-asymmetry-allowed=1");
     media.addSSRC(kVideoSsrc, "remotedesk-video", "remotedesk", "screen");
     media.addExtMap(rtc::Description::Entry::ExtMap(kPlayoutDelayExtId, kPlayoutDelayUri));
     video_ = pc_->addTrack(media);
