@@ -38,6 +38,7 @@
 #include "log.h"
 #include "pipeline.h"
 #include "session.h"
+#include "service.h"
 
 namespace rd {
 
@@ -379,6 +380,7 @@ void Host::onSignaling(const json& m) {
         cfg_.id = id;
         cfg_.accountPaired = m.value("accountPaired", false);
         cfg_.pairCode.clear();
+        rd::signalServiceRegistrationComplete();
         ice_ = parseIceServers(m.value("iceServers", json::array()));
         printBanner();
     } else if (type == "error") {

@@ -10,6 +10,7 @@ final class TouchForwardingView: UIView {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         backgroundColor = .clear
+        isOpaque = false
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

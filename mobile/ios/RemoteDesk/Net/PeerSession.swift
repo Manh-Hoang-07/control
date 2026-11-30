@@ -586,11 +586,17 @@ final class PeerSession: NSObject {
         var video: RTCStatistics?
         var pair: RTCStatistics?
         for (_, s) in report.statistics {
-            if s.type == "inbound-rtp", (s.values["kind"] as? String) == "video" { video = s }
+            if s.type == "inbound-rtp",
+               ((s.values["kind"] as? String) ?? (s.values["mediaType"] as? String)) == "video" {
+                video = s
+            }
             if s.type == "candidate-pair", (s.values["nominated"] as? NSNumber)?.boolValue == true,
                (s.values["state"] as? String) == "succeeded" { pair = s }
         }
-        guard let v = video else { return }
+        guard let v = video else {
+            delegate?.peerSession(self, stats: "Chưa nhận được thống kê video (inbound RTP)")
+            return
+        }
         let cur = (t: v.timestamp_us / 1000, bytes: num(v, "bytesReceived"), frames: num(v, "framesDecoded"),
                    jb: num(v, "jitterBufferDelay"), jbn: num(v, "jitterBufferEmittedCount"))
         defer { prev = cur }

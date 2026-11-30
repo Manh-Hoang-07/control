@@ -57,9 +57,9 @@ trên GitHub Actions), kết nối qua Internet.
 1. Mở web client hoặc app iOS qua HTTPS, tạo tài khoản/đăng nhập. Mật khẩu tài khoản
    phải dài ít nhất 12 ký tự.
 2. Chọn **Ghép máy Host mới** để tạo mã dùng một lần (hết hạn sau 10 phút).
-3. Trên máy Windows cần điều khiển, chạy `RemoteDeskHost-Setup.exe`, nhập URL WSS
-   và mã vừa tạo. Bộ cài cài Host theo tài khoản Windows hiện tại, tạo shortcut,
-   rồi khởi chạy và ghép máy:
+3. Trên máy Windows cần điều khiển, chạy `RemoteDeskHost-Setup.exe` bằng quyền
+   Administrator, nhập URL WSS và mã vừa tạo. Bộ cài đăng ký Windows Service
+   chạy tự động cùng máy, rồi khởi chạy Host ẩn trong phiên người dùng đang đăng nhập:
 
    ```powershell
    RemoteDeskHost-Setup.exe
@@ -70,8 +70,17 @@ trên GitHub Actions), kết nối qua Internet.
 
 Bộ cài được tạo tại `dist/RemoteDeskHost-Setup.exe` khi build Windows và được đính
 kèm trong artifact `remotedesk-host-windows-x64` của GitHub Actions. Đây là bản chưa
-ký số nên Windows có thể cảnh báo SmartScreen. Host chạy tương tác trong phiên người
-dùng; bộ cài này **chưa** cài Windows Service hoặc hỗ trợ điều khiển màn hình khóa.
+ký số nên Windows có thể cảnh báo SmartScreen. Service chạy dưới LocalSystem để
+quản lý tiến trình, còn Host chạy bằng token của người dùng đang đăng nhập để giữ
+identity DPAPI hiện có và truy cập desktop tương tác. Service tự khởi động lại Host
+nếu tiến trình thoát; khi tiếp quản, nó dừng Host cũ trong thư mục cài RemoteDesk
+ở cùng phiên để tránh đăng ký trùng ID. Cài đặt cần quyền Administrator; gỡ bộ cài sẽ dừng và xóa Service.
+Khi cài lại Host đã ghép, có thể để trống mã ghép; identity trong
+`%LOCALAPPDATA%\RemoteDesk` được giữ nguyên cho cùng tài khoản Windows.
+Nếu Host chưa xuất hiện online, kiểm tra trạng thái bằng
+`Get-Service RemoteDeskHost` và xem log tại
+`%ProgramData%\RemoteDesk\service.log` cùng
+`%LOCALAPPDATA%\RemoteDesk\host.log`.
 
 Giữ nguyên `%LOCALAPPDATA%\RemoteDesk` khi cập nhật Host để giữ identity/ID. Mã ghép
 chỉ dùng một lần và phải được nhập trên máy Windows dự định ghép. Account store
@@ -172,8 +181,8 @@ xuất **IPA chưa ký** (artifact `RemoteDesk-ios-unsigned`).
 
 ## Giới hạn hiện tại (Giai đoạn 0)
 
-- Host chạy như ứng dụng thường, chưa phải Windows Service: chưa xác nhận điều khiển được màn hình khóa,
-  hộp thoại UAC hay màn hình đăng nhập. GDI BitBlt mới chỉ được kiểm thử trên desktop người dùng hiện tại;
+- Host được quản lý bởi Windows Service và chạy ẩn trong phiên người dùng tương tác. Việc cài Service
+  không đồng nghĩa đã xác nhận điều khiển được màn hình khóa, hộp thoại UAC hay màn hình đăng nhập;
   xem [kế hoạch Host màn hình khóa](docs/ke_hoach_lock_screen.md).
 - Chưa có âm thanh (Giai đoạn 2), chưa triển khai/kiểm thử TURN. Signaling đã hỗ trợ cấp TURN REST
   credential ngắn hạn khi được cấu hình; xem [kế hoạch Internet](docs/ke_hoach_internet.md).

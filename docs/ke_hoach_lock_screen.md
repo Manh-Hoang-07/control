@@ -47,7 +47,7 @@ Yêu cầu chi tiết của bên Windows: [yeu-cau-host-lock-screen.md](yeu-cau-
 **Cũ:** một file `remotedesk-host.exe` chạy trong phiên người dùng, làm tất cả: signaling,
 kiểm tra mật khẩu, chụp, mã hóa, WebRTC, nhập liệu, chuyển file.
 
-**Mới:** ba tiến trình, tách mặt phẳng điều khiển và mặt phẳng dữ liệu.
+**Kiến trúc đích:** ba tiến trình, tách mặt phẳng điều khiển và mặt phẳng dữ liệu.
 
 ```
  Manager.exe  ──named pipe (ACL)──►  remotedesk-service.exe   (SYSTEM, tự chạy lúc boot)
@@ -69,18 +69,27 @@ Tại sao tách như vậy:
 - **Manager chỉ nói chuyện với Service**, không đụng vào luồng video.
 - Signaling SDP/ICE được Service chuyển tiếp giữa server và Agent qua pipe nội bộ.
 
+**Tình trạng triển khai hiện tại:** bộ cài Windows đã chuyển sang per-machine và đăng ký
+`remotedesk-service.exe` chạy dưới LocalSystem. Service theo dõi phiên console đang hoạt
+động, khởi chạy `remotedesk-host.exe` ẩn bằng token của người dùng đang đăng nhập và tự
+khởi động lại tiến trình Host nếu nó thoát. Signaling và WebRTC hiện vẫn nằm trong Host;
+chưa có Manager, named pipe hay Agent chạy dưới SYSTEM. Dùng token người dùng giữ được
+identity DPAPI trong `%LOCALAPPDATA%\RemoteDesk` và cho phép Host truy cập desktop tương
+tác thông thường. Đây mới là nền tảng chạy nền, **không** xác nhận xem/điều khiển desktop
+Winlogon, UAC hoặc màn hình đăng nhập.
+
 ## 4. Thay đổi so với hiện tại
 
 ### 4.1. Windows Host
 
 | Hạng mục | Hiện tại | Sau thay đổi |
 |---|---|---|
-| Tiến trình | 1 exe trong phiên người dùng | Service + Agent (+ Manager), Agent chạy SYSTEM trong phiên console |
-| Khởi động | Người dùng tự chạy | Service tự chạy lúc boot, tự hồi phục khi lỗi |
+| Tiến trình | Host chạy thủ công trong phiên người dùng | Hiện tại: Service LocalSystem giám sát và khởi chạy Host ẩn dưới token người dùng; đích cuối: Service + Agent (+ Manager), Agent chạy SYSTEM trong phiên console |
+| Khởi động | Người dùng tự chạy | Service tự chạy lúc boot; Host được khởi chạy khi có phiên console tương tác và được khởi động lại nếu thoát |
 | Desktop | Chỉ desktop thường | Bám theo input desktop (`OpenInputDesktop` + `SetThreadDesktop`), kiểm tra khoảng 200 ms |
 | Chụp màn hình | DXGI → WGC → GDI | Desktop thường: DXGI → WGC. Màn hình khóa/UAC: DXGI dưới SYSTEM → GDI `BitBlt` qua DIB. Đường ghi trực tiếp vào texture D3D đang được A/B kiểm tra, chưa bật mặc định |
 | Nhập liệu | `SendInput` từ thread của WebRTC | Thread nhập liệu riêng, gắn đúng desktop; ở màn hình khóa đổi Text sang scancode; Ctrl+Alt+Del qua Service gọi `SendSAS` |
-| Khóa Host (identity) | DPAPI theo người dùng, `%LOCALAPPDATA%` | DPAPI **phạm vi máy** trong `%ProgramData%\RemoteDesk`, ACL chỉ SYSTEM và Administrators; có bước chuyển từ bản cũ |
+| Khóa Host (identity) | DPAPI theo người dùng, `%LOCALAPPDATA%` | Bản Service hiện tại giữ nguyên DPAPI theo người dùng để không làm mất identity khi nâng cấp; chuyển sang DPAPI phạm vi máy là công việc riêng, cần migration |
 | Mật khẩu | Ngẫu nhiên mỗi lần chạy, in ra console | Lưu bền (mã hóa theo máy), do Manager xem/đặt/tạo mới; đặt lại làm mật khẩu cũ mất hiệu lực và ngắt phiên đang mở |
 | Chuyển file, clipboard | Hộp thoại `GetOpenFileName`/`MessageBox` trên Host | **Tắt** khi không có người dùng tại máy (màn hình khóa/đăng nhập). Dùng được khi có người dùng ở desktop thường |
 | Đổi phiên Windows | Không xử lý | Service nhận sự kiện đổi phiên, khởi động lại Agent đúng phiên console |
@@ -172,8 +181,8 @@ Thêm:
 
 | GĐ | Nội dung | Thời gian (ước lượng, 1 người) | Kết quả |
 |---|---|---|---|
-| **0** | **Spike:** dùng PsExec chạy phép thử capture-only `--diag-lock-screen` dưới SYSTEM trong 60 giây; khóa/mở máy để xác nhận GDI chuyển sang desktop Winlogon. Sau đó mới thử Agent, gõ mật khẩu bằng scancode và `SendSAS`; thử chụp khi không gắn màn hình (rút cáp) | 3–5 ngày | Chốt cách chụp trên máy hiện có; xác nhận trên máy thứ hai sẽ làm sau khi có máy thử |
-| 1 | Tách `main.cpp`; viết Service + Agent + pipe nội bộ; chuyển signaling vào Service | 1–1,5 tuần | Điều khiển được như hiện tại nhưng qua Service |
+| **0** | **Spike:** dùng PsExec chạy phép thử capture-only `--diag-lock-screen` dưới SYSTEM trong 60 giây; khóa/mở máy để xác nhận GDI chuyển sang desktop Winlogon. Sau đó mới thử Agent, gõ mật khẩu bằng scancode và `SendSAS`; thử chụp khi không gắn màn hình (rút cáp) | 3–5 ngày | Đã có Service nền và Host ẩn trong phiên người dùng; phần kiểm chứng Winlogon/input và xác nhận trên máy thứ hai vẫn còn |
+| 1 | Tách `main.cpp`; hoàn thiện Service + Agent + pipe nội bộ; chuyển signaling vào Service | 1–1,5 tuần | Điều khiển được như hiện tại qua Service; nền tảng giám sát tiến trình đã có, nhưng các phần còn lại chưa triển khai |
 | 2 | Lưu khóa và mật khẩu theo máy; Manager Win32 hiển thị mật khẩu cho người dùng thường, có nút sinh mật khẩu mới; ngắt phiên khi đổi mật khẩu | 1 tuần | Mật khẩu bền, quản lý bằng Manager |
 | 3 | Bám desktop, chụp GDI/DXGI cho màn hình khóa, nhập liệu scancode, `SendSAS`, xử lý đổi phiên, viewer tự nối lại | 1–1,5 tuần | **Điều khiển được ở màn hình khóa/đăng nhập** |
 | 4 | Chặn chuyển file/clipboard khi không có người dùng; Event Log; giới hạn thử mật khẩu | 3–4 ngày | Chính sách bảo mật hoàn chỉnh |

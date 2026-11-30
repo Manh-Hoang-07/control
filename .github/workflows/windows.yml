@@ -70,6 +70,7 @@ jobs:
           path: |
             dist/RemoteDeskHost-Setup.exe
             pc/host/build/Release/remotedesk-host.exe
+            pc/host/build/Release/remotedesk-service.exe
             pc/host/run-host-local.cmd
 
   server:

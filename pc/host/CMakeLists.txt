@@ -28,6 +28,7 @@ add_executable(remotedesk-host
   src/pipeline.cpp
   src/input.cpp
   src/session.cpp
+  src/service.cpp
 )
 
 target_compile_definitions(remotedesk-host PRIVATE
@@ -45,4 +46,14 @@ target_link_libraries(remotedesk-host PRIVATE
   nlohmann_json::nlohmann_json
   d3d11 dxgi
   mfplat mfuuid mf
-  ole32 oleaut32 winmm user32 gdi32 windowsapp crypt32 comdlg32)
+  ole32 oleaut32 winmm user32 gdi32 windowsapp crypt32 comdlg32 shell32
+  advapi32 userenv wtsapi32)
+
+add_executable(remotedesk-service
+  src/service_main.cpp
+  src/service.cpp
+)
+target_compile_definitions(remotedesk-service PRIVATE
+  WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+target_compile_options(remotedesk-service PRIVATE /utf-8 /W4 /permissive- /Zc:__cplusplus)
+target_link_libraries(remotedesk-service PRIVATE advapi32 userenv wtsapi32 ole32 shell32)
