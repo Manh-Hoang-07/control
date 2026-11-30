@@ -216,10 +216,13 @@ void Session::setDisplay(int width, int height) {
     sendDisplayInfo();
 }
 
+// Lưu ý: rtc::Channel::send() trả false khi message được đưa vào hàng đợi (buffered) chứ không
+// phải lỗi; lỗi thật được báo bằng exception. Vì vậy chỉ coi là thất bại khi kênh đóng hoặc ném lỗi.
 bool Session::sendFileText(const json& message) {
     if (closed_ || !files_ || !files_->isOpen()) return false;
     try {
-        return files_->send(message.dump());
+        files_->send(message.dump());
+        return true;
     } catch (const std::exception& e) {
         log("Gửi thông điệp file lỗi: {}", e.what());
         return false;
@@ -229,7 +232,8 @@ bool Session::sendFileText(const json& message) {
 bool Session::sendFileData(const std::vector<std::byte>& data) {
     if (closed_ || !files_ || !files_->isOpen()) return false;
     try {
-        return files_->send(rtc::binary(data.begin(), data.end()));
+        files_->send(rtc::binary(data.begin(), data.end()));
+        return true;
     } catch (const std::exception& e) {
         log("Gửi dữ liệu file lỗi: {}", e.what());
         return false;

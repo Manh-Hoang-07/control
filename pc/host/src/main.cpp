@@ -658,11 +658,9 @@ void Host::startOutgoingFile() {
                     auto session = weak.lock();
                     if (!session || !session->fileChannelOpen()) break;
                     if (session->fileBufferedAmount() < kBufferedSendLimit) {
-                        if (session->sendFileData(frame)) {
-                            sentChunk = true;
-                            break;
-                        }
-                        if (session->fileBufferedAmount() < kBufferedSendLimit) break;
+                        // Gửi đúng một lần: false = lỗi thật (kênh đóng / exception), không gửi lại chunk.
+                        sentChunk = session->sendFileData(frame);
+                        break;
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }

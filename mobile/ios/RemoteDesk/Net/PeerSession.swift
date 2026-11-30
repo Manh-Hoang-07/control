@@ -411,8 +411,21 @@ final class PeerSession: NSObject {
                 return
             }
             incomingFileHandle = nil
+            // Đổi file tạm sang đúng tên gốc để khi xuất (Lưu vào Tệp) giữ tên/đuôi file.
+            var exportURL = fileURL
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("RemoteDesk-\(id)", isDirectory: true)
+            let named = folder.appendingPathComponent(name)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? FileManager.default.removeItem(at: named)
+                try FileManager.default.moveItem(at: fileURL, to: named)
+                exportURL = named
+                incomingFileURL = named
+            } catch {
+                log.write("Không đổi tên file nhận: \(error.localizedDescription)")
+            }
             incomingFileComplete = true
-            delegate?.peerSession(self, didReceiveFileAt: fileURL, name: name, transferID: id)
+            delegate?.peerSession(self, didReceiveFileAt: exportURL, name: name, transferID: id)
         case "file-done":
             guard let id = message["id"] as? String, id == outgoingFileID else { return }
             resetFileTransfer(removePartial: false)
