@@ -8,11 +8,21 @@ const $ = (s) => document.querySelector(s);
 const ui = {
   connectView: $('#connect'),
   sessionView: $('#session'),
-  form: $('#connect-form'),
+  accountForm: $('#account-form'),
+  email: $('#account-email'),
+  accountPassword: $('#account-password'),
   server: $('#server'),
-  id: $('#host-id'),
-  password: $('#password'),
-  connectBtn: $('#btn-connect'),
+  loginBtn: $('#btn-login'),
+  registerBtn: $('#btn-register'),
+  devicesView: $('#devices-view'),
+  accountLabel: $('#account-label'),
+  deviceList: $('#device-list'),
+  refreshDevicesBtn: $('#btn-refresh-devices'),
+  pairBtn: $('#btn-pair'),
+  pairCode: $('#pair-code'),
+  pairCommand: $('#pair-command'),
+  logoutBtn: $('#btn-logout'),
+  devicesStatus: $('#devices-status'),
   status: $('#status'),
   stage: $('#stage'),
   layer: $('#layer'),
@@ -54,6 +64,9 @@ let frozenTicks = 0;
 let sessionShown = false;
 let transfer = null;
 let downloadUrl = null;
+let accountToken = '';
+let accountEmail = '';
+let pendingDeviceId = '';
 
 // ---------- khởi tạo form ----------
 
@@ -64,13 +77,15 @@ function defaultServer() {
 
 const params = new URLSearchParams(location.search);
 ui.server.value = params.get('server') || load('rd.server') || defaultServer();
-ui.id.value = params.get('id') || load('rd.id') || '';
-if (ui.id.value) ui.password.focus();
 
-ui.form.addEventListener('submit', (e) => {
+ui.accountForm.addEventListener('submit', (e) => {
   e.preventDefault();
-  connect();
+  authenticateAccount('login');
 });
+ui.registerBtn.addEventListener('click', () => authenticateAccount('register'));
+ui.refreshDevicesBtn.addEventListener('click', refreshDevices);
+ui.pairBtn.addEventListener('click', createPairCode);
+ui.logoutBtn.addEventListener('click', logoutAccount);
 
 function load(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function save(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
@@ -80,11 +95,145 @@ function setStatus(text, isError = false) {
   ui.status.classList.toggle('error', isError);
 }
 
+function setDevicesStatus(text, isError = false) {
+  ui.devicesStatus.textContent = text;
+  ui.devicesStatus.classList.toggle('error', isError);
+}
+
+function apiBase() {
+  const wsURL = new URL(ui.server.value.trim(), location.href);
+  if (wsURL.protocol !== 'ws:' && wsURL.protocol !== 'wss:') {
+    throw new Error('Signaling URL phải bắt đầu bằng ws:// hoặc wss://');
+  }
+  return `${wsURL.protocol === 'wss:' ? 'https:' : 'http:'}//${wsURL.host}`;
+}
+
+async function authenticateAccount(action) {
+  const email = ui.email.value.trim();
+  const password = ui.accountPassword.value;
+  if (!email || password.length < 12) {
+    setStatus('Nhập email và mật khẩu tài khoản tối thiểu 12 ký tự.', true);
+    return;
+  }
+  ui.loginBtn.disabled = true;
+  ui.registerBtn.disabled = true;
+  setStatus(action === 'register' ? 'Đang tạo tài khoản…' : 'Đang đăng nhập…');
+  try {
+    const response = await fetch(`${apiBase()}/api/auth/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      const messages = {
+        'account-exists': 'Email này đã có tài khoản. Hãy đăng nhập.',
+        'invalid-credentials': 'Email hoặc mật khẩu không hợp lệ.',
+        'https-required': 'Đăng nhập cần kết nối HTTPS/WSS.',
+        'rate-limited': 'Thử quá nhiều lần; vui lòng đợi rồi thử lại.',
+      };
+      throw new Error(messages[result.error] || `Không thể đăng nhập (${result.error || response.status})`);
+    }
+    accountToken = result.token;
+    accountEmail = result.account.email;
+    ui.accountPassword.value = '';
+    ui.accountLabel.textContent = accountEmail;
+    ui.accountForm.hidden = true;
+    ui.devicesView.hidden = false;
+    save('rd.server', ui.server.value.trim());
+    setStatus('');
+    await refreshDevices();
+  } catch (error) {
+    setStatus(error.message || 'Không thể kết nối máy chủ.', true);
+  } finally {
+    ui.loginBtn.disabled = false;
+    ui.registerBtn.disabled = false;
+  }
+}
+
+async function accountFetch(path, method = 'GET') {
+  const response = await fetch(`${apiBase()}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${accountToken}` },
+  });
+  const result = response.status === 204 ? {} : await response.json();
+  if (response.status === 401) {
+    accountToken = '';
+    accountEmail = '';
+    ui.accountForm.hidden = false;
+    ui.devicesView.hidden = true;
+    setStatus('Phiên đăng nhập hết hạn. Đăng nhập lại.', true);
+  }
+  if (!response.ok) throw new Error(result.error || `Yêu cầu thất bại (${response.status})`);
+  return result;
+}
+
+async function refreshDevices() {
+  try {
+    const result = await accountFetch('/api/devices');
+    ui.deviceList.replaceChildren();
+    for (const device of result.devices || []) {
+      const row = document.createElement('div');
+      row.className = 'device-row';
+      const label = document.createElement('span');
+      label.textContent = device.name || device.id;
+      const state = document.createElement('span');
+      state.className = 'device-state';
+      state.textContent = device.online ? 'Đang trực tuyến' : 'Ngoại tuyến';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Kết nối';
+      button.disabled = !device.online;
+      button.addEventListener('click', () => connectDevice(device.id));
+      row.append(label, state, button);
+      ui.deviceList.append(row);
+    }
+    setDevicesStatus(result.devices?.length ? '' : 'Chưa có thiết bị. Ghép Host mới để bắt đầu.');
+  } catch (error) {
+    setDevicesStatus(error.message || 'Không tải được danh sách máy.', true);
+  }
+}
+
+async function createPairCode() {
+  ui.pairBtn.disabled = true;
+  setDevicesStatus('Đang tạo mã ghép máy…');
+  try {
+    const result = await accountFetch('/api/devices/pair-code', 'POST');
+    ui.pairCommand.textContent = `remotedesk-host.exe --server "${ui.server.value.trim()}" --pair-code ${result.code}`;
+    ui.pairCode.hidden = false;
+    setDevicesStatus('Nhập mã này vào Host Windows để ghép máy.');
+  } catch (error) {
+    setDevicesStatus(error.message || 'Không tạo được mã ghép máy.', true);
+  } finally {
+    ui.pairBtn.disabled = false;
+  }
+}
+
+async function logoutAccount() {
+  let logoutError = '';
+  try {
+    if (accountToken) await accountFetch('/api/auth/logout', 'POST');
+  } catch (error) {
+    logoutError = error.message || 'Không thể thu hồi phiên trên máy chủ.';
+  }
+  accountToken = '';
+  accountEmail = '';
+  ui.accountForm.hidden = false;
+  ui.devicesView.hidden = true;
+  ui.pairCode.hidden = true;
+  ui.pairCommand.textContent = '';
+  ui.accountPassword.value = '';
+  ui.deviceList.replaceChildren();
+  setStatus(logoutError ? `Đã đăng xuất trên thiết bị này nhưng chưa thu hồi được phiên máy chủ: ${logoutError}` : 'Đã đăng xuất.', !!logoutError);
+}
+
 const REASONS = {
   offline: 'Máy tính không online hoặc sai ID',
   'bad-password': 'Sai mật khẩu',
   busy: 'Máy tính đang có phiên điều khiển khác',
   'rate-limited': 'Thử quá nhiều lần, vui lòng đợi 1 phút',
+  unauthorized: 'Tài khoản không có quyền truy cập máy này.',
+  'not-paired': 'Máy này chưa được ghép với tài khoản.',
 };
 
 // ---------- signaling ----------
@@ -93,17 +242,14 @@ function wsSend(m) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
 }
 
-function connect() {
+function connectDevice(id) {
   const server = ui.server.value.trim();
-  const id = ui.id.value.replace(/\s+/g, '');
-  const password = ui.password.value;
-  if (!id || !password) return;
+  if (!accountToken || !id) return;
   save('rd.server', server);
-  save('rd.id', id);
 
   cleanup();
-  ui.connectBtn.disabled = true;
-  setStatus('Đang kết nối máy chủ…');
+  pendingDeviceId = id;
+  ui.devicesStatus.textContent = 'Đang xác thực tài khoản…';
   try {
     ws = new WebSocket(server);
   } catch {
@@ -111,8 +257,7 @@ function connect() {
     return;
   }
   ws.onopen = () => {
-    setStatus('Đang chờ máy tính xác nhận…');
-    wsSend({ type: 'connect', id, password });
+    wsSend({ type: 'authenticate', token: accountToken });
   };
   ws.onmessage = (ev) => {
     let m;
@@ -128,6 +273,14 @@ function connect() {
 
 async function onSignal(m) {
   switch (m.type) {
+    case 'authenticated':
+      setDevicesStatus('Đang yêu cầu máy tính xác nhận…');
+      wsSend({ type: 'connect', id: pendingDeviceId });
+      break;
+    case 'auth-error':
+      fail(m.reason === 'unauthorized' ? 'Phiên đăng nhập hết hạn. Đăng nhập lại.' : `Lỗi xác thực: ${m.reason}`);
+      if (m.reason === 'unauthorized') logoutAccount();
+      break;
     case 'accepted':
       setStatus('Đang thiết lập kết nối trực tiếp…');
       createPeer(m.iceServers || []);
@@ -449,7 +602,6 @@ function startPing() {
 function showSession() {
   if (sessionShown) return;
   sessionShown = true;
-  ui.connectBtn.disabled = false;
   ui.connectView.hidden = true;
   ui.sessionView.hidden = false;
   document.body.classList.add('in-session');
@@ -465,14 +617,23 @@ function endSession(reason) {
   cleanup();
   ui.sessionView.hidden = true;
   ui.connectView.hidden = false;
+  ui.accountForm.hidden = !!accountToken;
+  ui.devicesView.hidden = !accountToken;
   document.body.classList.remove('in-session');
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  setStatus(reason, !wasShown);
+  if (accountToken) setDevicesStatus(reason, !wasShown);
+  else setStatus(reason, !wasShown);
 }
 
 function fail(reason) {
   cleanup();
-  setStatus(reason, true);
+  ui.sessionView.hidden = true;
+  ui.connectView.hidden = false;
+  ui.accountForm.hidden = !!accountToken;
+  ui.devicesView.hidden = !accountToken;
+  document.body.classList.remove('in-session');
+  if (accountToken) setDevicesStatus(reason, true);
+  else setStatus(reason, true);
 }
 
 function cleanup() {
@@ -501,8 +662,8 @@ function cleanup() {
   dcRtt = null;
   frozenTicks = 0;
   sessionShown = false;
+  pendingDeviceId = '';
   ui.video.srcObject = null;
-  ui.connectBtn.disabled = false;
   ui.transferStatus.hidden = true;
   ui.transferDownload.hidden = true;
   ui.transferDownload.removeAttribute('href');

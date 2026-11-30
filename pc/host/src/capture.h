@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 
 #include <cstdint>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -32,6 +33,7 @@ struct OutputInfo {
 
 std::vector<OutputInfo> listOutputs();
 void diagnoseCapture();
+bool diagnoseGdiLockScreen(std::chrono::seconds duration);
 
 // Lớp chung cho các cách chụp màn hình. Frame luôn nằm trên GPU (ID3D11Texture2D, BGRA).
 class ScreenCapture {
@@ -112,7 +114,52 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Tạo bộ chụp: ưu tiên DXGI, tự chuyển sang WGC nếu DXGI không được hỗ trợ trên máy.
+// GDI BitBlt: fallback khi DXGI/WGC không truy cập được; phép đo có thêm đường D3D trực tiếp.
+class GdiCapture final : public ScreenCapture {
+public:
+    ~GdiCapture() override;
+    bool init(int outputIndex) override;
+    Status next(UINT timeoutMs, const std::function<void(ID3D11Texture2D*)>& onFrame) override;
+    const char* backend() const override { return "GDI BitBlt"; }
+    void enableDiagnosticPixelStats() { diagnosticPixelStats_ = true; }
+    void preferDirectGdiForDiagnostics() { preferDirectGdi_ = true; }
+    bool directGdiEnabled() const { return directGdi_; }
+
+private:
+    bool switchToInputDesktop(bool force = false);
+    void releaseBitmap();
+    bool createBitmap();
+    bool switchToDibFallback(const char* reason);
+    bool createDiagnosticStaging();
+    void sampleDiagnosticPixels();
+    void logDesktopSummary() const;
+
+    HDESK inputDesktop_ = nullptr;
+    std::wstring inputDesktopName_;
+    std::chrono::steady_clock::time_point lastDesktopCheck_{};
+    std::chrono::steady_clock::time_point desktopStartedAt_{};
+    ComPtr<ID3D11Texture2D> texture_;
+    ComPtr<IDXGISurface1> gdiSurface_;
+    ComPtr<ID3D11Texture2D> diagnosticStaging_;
+    HDC screenDc_ = nullptr;
+    HDC memoryDc_ = nullptr;
+    HBITMAP bitmap_ = nullptr;
+    HGDIOBJ previousBitmap_ = nullptr;
+    void* pixels_ = nullptr;
+    std::chrono::steady_clock::time_point nextFrame_{};
+    std::chrono::steady_clock::time_point lastBitBltErrorLog_{};
+    std::chrono::steady_clock::time_point lastDiagnosticReadback_{};
+    DWORD lastBitBltError_ = ERROR_SUCCESS;
+    uint64_t framesOnDesktop_ = 0;
+    bool preferDirectGdi_ = false;
+    std::vector<double> diagnosticCaptureWorkMs_;
+    bool directGdi_ = false;
+    bool diagnosticPixelStats_ = false;
+    uint64_t nonBlackSamplesOnDesktop_ = 0;
+    uint64_t totalSamplesOnDesktop_ = 0;
+};
+
+// Tạo bộ chụp: ưu tiên DXGI, WGC, rồi GDI BitBlt.
 std::unique_ptr<ScreenCapture> createCapture(int outputIndex);
 
 }  // namespace rd

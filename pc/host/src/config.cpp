@@ -20,7 +20,8 @@ void printUsage() {
     std::printf(
         "RemoteDesk Host\n\n"
         "  --server URL      signaling server (mac dinh ws://localhost:8080/ws)\n"
-        "  --password PW     mat khau (mac dinh: ngau nhien moi lan chay)\n"
+        "  --password PW     mat khau legacy cho Host chua ghep tai khoan\n"
+        "  --pair-code CODE  ghep Host voi tai khoan RemoteDesk (ma dung mot lan, can WSS)\n"
         "  Server tu cap ID; identity rieng duoc bao ve bang Windows DPAPI\n"
         "  --output N        man hinh can chia se (xem --list)\n"
         "  --fps N           khung hinh/giay (mac dinh 60)\n"
@@ -28,6 +29,9 @@ void printUsage() {
         "  --max-width N     thu nho neu man hinh rong hon (mac dinh 1920, 0 = giu nguyen)\n"
         "  --insecure        bo kiem tra chung chi TLS (server tu ky)\n"
         "  --list            liet ke man hinh roi thoat\n");
+    std::printf(
+        "  --diag            kiem tra cac backend chup man hinh tren desktop hien tai\n"
+        "  --diag-lock-screen kiem tra GDI trong 60 giay (chi chup, khong dieu khien)\n");
 }
 
 std::filesystem::path dataDir() {
@@ -166,13 +170,14 @@ bool parseArgs(int argc, wchar_t** argv, Config& cfg) {
         auto next = [&]() -> std::wstring { return (i + 1 < argc) ? argv[++i] : L""; };
         if (a == L"--server") cfg.server = toUtf8(next());
         else if (a == L"--password") cfg.password = toUtf8(next());
+        else if (a == L"--pair-code") cfg.pairCode = toUtf8(next());
         else if (a == L"--output") cfg.output = toInt(next(), 0);
         else if (a == L"--fps") cfg.fps = toInt(next(), 60);
         else if (a == L"--bitrate") cfg.bitrateKbps = toInt(next(), 12000);
         else if (a == L"--max-width") cfg.maxWidth = toInt(next(), 1920);
         else if (a == L"--insecure") cfg.insecureTls = true;
         else if (a == L"--list") cfg.listOutputs = true;
-        else if (a == L"--diag") continue;  // xử lý trong main
+        else if (a == L"--diag" || a == L"--diag-lock-screen") continue;  // xử lý trong main
         else {
             printUsage();
             return false;

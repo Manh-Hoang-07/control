@@ -19,10 +19,14 @@ func testHub(t *testing.T) *hub {
 	return &hub{
 		hosts:                map[string]*peer{},
 		sessions:             map[string]*session{},
+		accountSessions:      map[[32]byte]accountSession{},
+		pairCodes:            map[string]accountPairCode{},
 		attempts:             map[string][]time.Time{},
 		registrationAttempts: map[string][]time.Time{},
 		hostKeys:             map[string]string{},
+		accounts:             newAccountStore(),
 		registryPath:         filepath.Join(t.TempDir(), "data", "hosts.json"),
+		accountStorePath:     filepath.Join(t.TempDir(), "data", "accounts.json"),
 	}
 }
 

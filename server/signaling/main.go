@@ -1,7 +1,7 @@
 // RemoteDesk signaling server (Giai đoạn 0).
 //
-// Nhiệm vụ: Host đăng ký và nhận ID, Viewer xin kết nối, server chuyển tiếp SDP/ICE.
-// Server KHÔNG nằm trên đường video và KHÔNG biết mật khẩu: Host tự kiểm tra.
+// Host đăng ký, Viewer xin kết nối, server chuyển tiếp SDP/ICE và quản lý quyền tài khoản.
+// Video đi trực tiếp qua WebRTC; Host tự xác thực mật khẩu legacy hoặc quyền tài khoản từ signaling.
 // Đồng thời phục vụ web client (pc/viewer) để PC và điện thoại mở bằng trình duyệt.
 package main
 
@@ -39,13 +39,16 @@ import (
 type msg map[string]any
 
 type peer struct {
-	conn     *websocket.Conn
-	out      chan []byte
-	ip       string
-	role     string              // "host" | "viewer" | ""
-	hostID   string              // role=host
-	sessions map[string]*session // role=host: các phiên đang mở
-	session  *session            // role=viewer
+	conn             *websocket.Conn
+	out              chan []byte
+	ip               string
+	role             string // "host" | "viewer" | ""
+	hostID           string // role=host
+	accountID        string
+	accountTokenHash [32]byte
+	secureTransport  bool
+	sessions         map[string]*session // role=host: các phiên đang mở
+	session          *session            // role=viewer
 }
 
 func newHostID(hosts map[string]string) (string, error) {
@@ -71,19 +74,14 @@ func validHostKey(key string) bool {
 }
 
 func (h *hub) authorizeHost(key string) (string, string, error) {
-	keyHashBytes := sha256.Sum256([]byte(key))
-	keyHash := hex.EncodeToString(keyHashBytes[:])
-	for id, registeredHash := range h.hostKeys {
-		registeredHashBytes, err := hex.DecodeString(registeredHash)
-		if err != nil {
-			return "", "registry-error", fmt.Errorf("invalid stored key hash for ID %s", id)
-		}
-		if subtle.ConstantTimeCompare(keyHashBytes[:], registeredHashBytes) != 1 {
-			continue
-		}
+	if id, found, err := h.registeredHostID(key); err != nil {
+		return "", "registry-error", err
+	} else if found {
 		return id, "", nil
 	}
 
+	keyHashBytes := sha256.Sum256([]byte(key))
+	keyHash := hex.EncodeToString(keyHashBytes[:])
 	id, err := newHostID(h.hostKeys)
 	if err != nil {
 		return "", "registry-error", err
@@ -94,6 +92,21 @@ func (h *hub) authorizeHost(key string) (string, string, error) {
 		return "", "registry-error", err
 	}
 	return id, "", nil
+}
+
+func (h *hub) registeredHostID(key string) (string, bool, error) {
+	keyHashBytes := sha256.Sum256([]byte(key))
+	for id, registeredHash := range h.hostKeys {
+		registeredHashBytes, err := hex.DecodeString(registeredHash)
+		if err != nil {
+			return "", false, fmt.Errorf("invalid stored key hash for ID %s", id)
+		}
+		if subtle.ConstantTimeCompare(keyHashBytes[:], registeredHashBytes) != 1 {
+			continue
+		}
+		return id, true, nil
+	}
+	return "", false, nil
 }
 
 type session struct {
@@ -108,10 +121,14 @@ type hub struct {
 	mu                   sync.Mutex
 	hosts                map[string]*peer
 	sessions             map[string]*session
+	accountSessions      map[[32]byte]accountSession
+	pairCodes            map[string]accountPairCode
 	attempts             map[string][]time.Time
 	registrationAttempts map[string][]time.Time
 	hostKeys             map[string]string
+	accounts             accountStore
 	registryPath         string
+	accountStorePath     string
 	lastAttemptCleanup   time.Time
 	turnURL              string
 	turnSecret           string
@@ -186,6 +203,7 @@ func main() {
 	addr := flag.String("addr", ":8080", "địa chỉ lắng nghe")
 	webDir := flag.String("web", "../../pc/viewer", "thư mục web client (rỗng = không phục vụ)")
 	registryPath := flag.String("host-registry", "data/hosts.json", "file lưu ID và hash khóa riêng của Host")
+	accountStorePath := flag.String("account-store", "data/accounts.json", "file lưu tài khoản người dùng")
 	stun := flag.String("stun", "stun:stun.l.google.com:19302", "danh sách STUN, cách nhau bởi dấu phẩy")
 	turnURL := flag.String("turn", "", "TURN URL (ví dụ turn:turn.example.com:3478?transport=udp)")
 	turnUser := flag.String("turn-user", "", "TURN username")
@@ -200,6 +218,10 @@ func main() {
 	hostKeys, registryErr := loadHostRegistry(*registryPath)
 	if registryErr != nil {
 		log.Fatal(registryErr)
+	}
+	accounts, accountErr := loadAccountStore(*accountStorePath)
+	if accountErr != nil {
+		log.Fatal(accountErr)
 	}
 	if *turnURL == "" && (turnRESTSecret != "" || *turnUser != "" || *turnPass != "") {
 		log.Fatal("cần cấu hình -turn khi bật xác thực TURN")
@@ -221,10 +243,14 @@ func main() {
 	h := &hub{
 		hosts:                map[string]*peer{},
 		sessions:             map[string]*session{},
+		accountSessions:      map[[32]byte]accountSession{},
+		pairCodes:            map[string]accountPairCode{},
 		attempts:             map[string][]time.Time{},
 		registrationAttempts: map[string][]time.Time{},
 		hostKeys:             hostKeys,
+		accounts:             accounts,
 		registryPath:         *registryPath,
+		accountStorePath:     *accountStorePath,
 		turnURL:              *turnURL,
 		turnSecret:           turnRESTSecret,
 		trustedProxies:       trustedProxies,
@@ -240,6 +266,9 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.serveWS)
+	mux.HandleFunc("/api/auth/", h.handleAuthAPI)
+	mux.HandleFunc("/api/devices", h.handleAuthAPI)
+	mux.HandleFunc("/api/devices/", h.handleAuthAPI)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	if *webDir != "" {
 		abs, _ := filepath.Abs(*webDir)
@@ -288,7 +317,13 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.SetReadLimit(1 << 20)
-	p := &peer{conn: c, out: make(chan []byte, 256), ip: clientIP(r, h.trustedProxies), sessions: map[string]*session{}}
+	p := &peer{
+		conn:            c,
+		out:             make(chan []byte, 256),
+		ip:              clientIP(r, h.trustedProxies),
+		secureTransport: h.isSecureRequest(r),
+		sessions:        map[string]*session{},
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -357,8 +392,29 @@ func (h *hub) handle(p *peer, m msg) {
 	defer h.mu.Unlock()
 
 	switch str(m["type"]) {
+	case "authenticate":
+		if p.role != "" || p.accountID != "" {
+			send(p, msg{"type": "auth-error", "reason": "bad-request"})
+			return
+		}
+		if !p.secureTransport {
+			p.role = "rejected"
+			send(p, msg{"type": "auth-error", "reason": "https-required"})
+			return
+		}
+		tokenHash, validToken := accountTokenHashString(str(m["token"]))
+		account, ok := h.accountSessionForHashLocked(tokenHash)
+		if !validToken || !ok {
+			p.role = "rejected"
+			send(p, msg{"type": "auth-error", "reason": "unauthorized"})
+			return
+		}
+		p.accountID = account.AccountID
+		p.accountTokenHash = tokenHash
+		send(p, msg{"type": "authenticated", "email": account.Email})
+
 	case "register":
-		if p.role != "" {
+		if p.role != "" || p.accountID != "" {
 			send(p, msg{"type": "error", "reason": "bad-register"})
 			return
 		}
@@ -373,6 +429,38 @@ func (h *hub) handle(p *peer, m msg) {
 			send(p, msg{"type": "error", "reason": "unauthorized-host"})
 			return
 		}
+		pairCode := str(m["pairCode"])
+		var pairing accountPairCode
+		if pairCode != "" {
+			if !p.secureTransport {
+				p.role = "rejected"
+				send(p, msg{"type": "error", "reason": "pair-code-https-required"})
+				return
+			}
+			var ok bool
+			pairing, ok = h.pairCodes[pairCode]
+			if !ok || time.Now().After(pairing.ExpiresAt) {
+				delete(h.pairCodes, pairCode)
+				id, registered, err := h.registeredHostID(key)
+				if err != nil {
+					p.role = "rejected"
+					log.Printf("cannot validate Host identity: %v", err)
+					send(p, msg{"type": "error", "reason": "registry-error"})
+					return
+				}
+				if !registered {
+					p.role = "rejected"
+					send(p, msg{"type": "error", "reason": "pair-code-invalid"})
+					return
+				}
+				if _, alreadyPaired := h.accounts.Devices[id]; !alreadyPaired {
+					p.role = "rejected"
+					send(p, msg{"type": "error", "reason": "pair-code-invalid"})
+					return
+				}
+				pairCode = ""
+			}
+		}
 		id, reason, err := h.authorizeHost(key)
 		if err != nil {
 			p.role = "rejected"
@@ -386,10 +474,31 @@ func (h *hub) handle(p *peer, m msg) {
 			send(p, msg{"type": "error", "reason": "id-in-use"})
 			return
 		}
+		if pairCode != "" {
+			if device, alreadyPaired := h.accounts.Devices[id]; alreadyPaired {
+				if device.OwnerID != pairing.AccountID {
+					p.role = "rejected"
+					send(p, msg{"type": "error", "reason": "already-paired"})
+					return
+				}
+			} else {
+				device := accountDevice{ID: id, OwnerID: pairing.AccountID, PairedAt: time.Now().UTC()}
+				h.accounts.Devices[id] = device
+				if err := saveAccountStore(h.accountStorePath, h.accounts); err != nil {
+					delete(h.accounts.Devices, id)
+					p.role = "rejected"
+					log.Printf("cannot persist Host pairing: %v", err)
+					send(p, msg{"type": "error", "reason": "registry-error"})
+					return
+				}
+			}
+			delete(h.pairCodes, pairCode)
+		}
 		p.role, p.hostID = "host", id
 		h.hosts[id] = p
 		log.Printf("host %s online (%s)", id, p.ip)
-		send(p, msg{"type": "registered", "id": id, "iceServers": h.ice})
+		_, accountPaired := h.accounts.Devices[id]
+		send(p, msg{"type": "registered", "id": id, "accountPaired": accountPaired, "iceServers": h.ice})
 
 	case "connect":
 		if p.role != "" {
@@ -400,16 +509,46 @@ func (h *hub) handle(p *peer, m msg) {
 			send(p, msg{"type": "rejected", "reason": "rate-limited"})
 			return
 		}
+		if p.accountID != "" {
+			account, ok := h.accountSessionForHashLocked(p.accountTokenHash)
+			if !ok || account.AccountID != p.accountID {
+				send(p, msg{"type": "rejected", "reason": "unauthorized"})
+				return
+			}
+		}
 		host := h.hosts[str(m["id"])]
 		if host == nil {
 			send(p, msg{"type": "rejected", "reason": "offline"})
+			return
+		}
+		_, paired := h.accounts.Devices[str(m["id"])]
+		accountAuthorized := false
+		if paired {
+			device := h.accounts.Devices[str(m["id"])]
+			if p.accountID == "" || p.accountID != device.OwnerID {
+				send(p, msg{"type": "rejected", "reason": "unauthorized"})
+				return
+			}
+			accountAuthorized = true
+		} else if p.accountID != "" {
+			send(p, msg{"type": "rejected", "reason": "not-paired"})
+			return
+		} else if str(m["password"]) == "" {
+			send(p, msg{"type": "rejected", "reason": "unauthorized"})
 			return
 		}
 		s := &session{id: "s_" + randomHex(8), host: host, viewer: p, iceServers: h.iceServersForSession()}
 		h.sessions[s.id] = s
 		host.sessions[s.id] = s
 		p.role, p.session = "viewer", s
-		send(host, msg{"type": "connect", "session": s.id, "password": str(m["password"]), "ip": p.ip, "iceServers": s.iceServers})
+		send(host, msg{
+			"type":              "connect",
+			"session":           s.id,
+			"password":          str(m["password"]),
+			"accountAuthorized": accountAuthorized,
+			"ip":                p.ip,
+			"iceServers":        s.iceServers,
+		})
 
 	case "accept":
 		if s := h.hostSession(p, m); s != nil {

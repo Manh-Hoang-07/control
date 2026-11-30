@@ -127,6 +127,10 @@ fi
         CGO_ENABLED=0 GOOS=linux GOARCH="${GO_ARCH}" \
         go build -trimpath -ldflags="-s -w" -o "${ROOT_DIR}/signaling.new" .
 )
+if ! "${ROOT_DIR}/signaling.new" -h 2>&1 | grep -q -- '-account-store'; then
+    rm -f -- "${ROOT_DIR}/signaling.new"
+    fail "Signaling trong nhánh main chưa hỗ trợ -account-store. Hãy cập nhật mã nguồn main trước khi deploy."
+fi
 install -o root -g root -m 0755 "${ROOT_DIR}/signaling.new" "${ROOT_DIR}/signaling"
 rm -f -- "${ROOT_DIR}/signaling.new"
 cp -a "${SOURCE_DIR}/pc/viewer/." "${WEB_DIR}/"
@@ -224,7 +228,7 @@ User=${SERVICE_USER}
 Group=${SERVICE_USER}
 WorkingDirectory=${ROOT_DIR}
 EnvironmentFile=${SIGNALING_ENV}
-ExecStart=${ROOT_DIR}/signaling -addr 127.0.0.1:8080 -web ${WEB_DIR} -host-registry ${DATA_DIR}/hosts.json -trusted-proxy 127.0.0.1/32,::1/128 -turn turn:${DOMAIN}:3478?transport=udp
+ExecStart=${ROOT_DIR}/signaling -addr 127.0.0.1:8080 -web ${WEB_DIR} -host-registry ${DATA_DIR}/hosts.json -account-store ${DATA_DIR}/accounts.json -trusted-proxy 127.0.0.1/32,::1/128 -turn turn:${DOMAIN}:3478?transport=udp
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

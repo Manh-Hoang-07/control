@@ -8,7 +8,9 @@ struct Config {
     std::string server = "ws://localhost:8080/ws";
     std::string id;
     std::string password;  // để trống = tạo ngẫu nhiên mỗi lần chạy
+    std::string pairCode;
     std::string registrationKey;
+    bool accountPaired = false;
     int output = 0;        // chỉ số màn hình (0 = màn hình đầu tiên)
     int fps = 60;
     int bitrateKbps = 12000;

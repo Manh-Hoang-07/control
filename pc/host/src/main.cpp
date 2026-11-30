@@ -307,7 +307,9 @@ void Host::connectSignaling() {
         post([this, isCurrent] {
             if (!isCurrent()) return;
             log("Đã kết nối signaling server, đăng ký Host");
-            wsSend({{"type", "register"}, {"key", cfg_.registrationKey}});
+            json registration{{"type", "register"}, {"key", cfg_.registrationKey}};
+            if (!cfg_.pairCode.empty()) registration["pairCode"] = cfg_.pairCode;
+            wsSend(registration);
         });
     });
     ws->onClosed([this, isCurrent] {
@@ -375,6 +377,8 @@ void Host::onSignaling(const json& m) {
             return;
         }
         cfg_.id = id;
+        cfg_.accountPaired = m.value("accountPaired", false);
+        cfg_.pairCode.clear();
         ice_ = parseIceServers(m.value("iceServers", json::array()));
         printBanner();
     } else if (type == "error") {
@@ -384,6 +388,12 @@ void Host::onSignaling(const json& m) {
             log("ID {} đang được một Host khác sử dụng. Dừng.", cfg_.id);
         } else if (reason == "unauthorized-host") {
             log("Khóa Host không hợp lệ; kiểm tra identity trên máy này.");
+        } else if (reason == "pair-code-invalid") {
+            log("Mã ghép máy không hợp lệ hoặc đã hết hạn; tạo mã mới trong tài khoản.");
+        } else if (reason == "pair-code-https-required") {
+            log("Ghép máy cần WSS; hãy dùng URL wss:// của máy chủ.");
+        } else if (reason == "already-paired") {
+            log("Host này đã được ghép với một tài khoản.");
         } else if (reason == "registry-error") {
             log("Server không lưu được đăng ký Host; kiểm tra quyền ghi registry.");
         }
@@ -713,7 +723,8 @@ void Host::handleConnect(const json& m) {
 
     auto reject = [&](const char* reason) { wsSend({{"type", "reject"}, {"session", sid}, {"reason", reason}}); };
 
-    if (failures_.size() >= 5) {
+    const bool accountAuthorized = m.value("accountAuthorized", false);
+    if (!accountAuthorized && failures_.size() >= 5) {
         log("Từ chối {}: sai mật khẩu quá nhiều lần", ip);
         return reject("rate-limited");
     }
@@ -721,7 +732,7 @@ void Host::handleConnect(const json& m) {
         log("Từ chối {}: đang có phiên khác", ip);
         return reject("busy");
     }
-    if (!constantTimeEquals(m.value("password", ""), cfg_.password)) {
+    if (!accountAuthorized && !constantTimeEquals(m.value("password", ""), cfg_.password)) {
         failures_.push_back(now);
         log("Từ chối {}: sai mật khẩu", ip);
         return reject("bad-password");
@@ -800,14 +811,25 @@ void Host::printBanner() {
     std::string id = cfg_.id;
     for (size_t i = id.size(); i > 3; i -= 3) id.insert(i - 3, " ");
     std::lock_guard lock(logMutex());
-    std::printf(
-        "\n  ==========================================\n"
-        "    RemoteDesk Host đã sẵn sàng\n"
-        "    ID máy:    %s\n"
-        "    Mật khẩu:  %s\n"
-        "    Server:    %s\n"
-        "  ==========================================\n\n",
-        id.c_str(), cfg_.password.c_str(), cfg_.server.c_str());
+    if (cfg_.accountPaired) {
+        std::printf(
+            "\n  ==========================================\n"
+            "    RemoteDesk Host đã sẵn sàng\n"
+            "    ID máy:    %s\n"
+            "    Đăng nhập bằng tài khoản RemoteDesk\n"
+            "    Server:    %s\n"
+            "  ==========================================\n\n",
+            id.c_str(), cfg_.server.c_str());
+    } else {
+        std::printf(
+            "\n  ==========================================\n"
+            "    RemoteDesk Host đã sẵn sàng\n"
+            "    ID máy:    %s\n"
+            "    Mật khẩu:  %s\n"
+            "    Server:    %s\n"
+            "  ==========================================\n\n",
+            id.c_str(), cfg_.password.c_str(), cfg_.server.c_str());
+    }
     std::fflush(stdout);
 }
 
@@ -841,6 +863,24 @@ int wmain(int argc, wchar_t** argv) {
         }
         rd::diagnoseCapture();
         return 0;
+    }
+    if (argc > 1 && std::wstring(argv[1]) == L"--diag-lock-screen") {
+        wchar_t windowsDir[MAX_PATH] = {};
+        const UINT length = GetWindowsDirectoryW(windowsDir, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH) {
+            std::fprintf(stderr, "Khong lay duoc thu muc Windows de ghi log kiem tra.\n");
+            return 1;
+        }
+        std::wstring path = std::wstring(windowsDir) + L"\\Temp\\RemoteDesk-lockscreen-diag.log";
+        rd::logFile() = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
+        if (!rd::logFile()) {
+            std::fprintf(stderr, "Khong mo duoc log kiem tra: %s\n", rd::toUtf8(path).c_str());
+            return 1;
+        }
+        rd::log("Log phép thử: {}", rd::toUtf8(path));
+        rd::log("Chỉ chụp frame cục bộ; không kết nối signaling và không gửi input.");
+        rd::log("Khóa màn hình bằng Win+L trong lúc phép thử đang chạy.");
+        return rd::diagnoseGdiLockScreen(std::chrono::seconds(60)) ? 0 : 1;
     }
     if (cfg.listOutputs) {
         for (const auto& o : rd::listOutputs()) {

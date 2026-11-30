@@ -13,7 +13,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr auto kRefreshInterval = std::chrono::milliseconds(1000);  // gửi lại khi màn hình đứng yên
-constexpr size_t kMaxPool = 8;
+constexpr size_t kMaxPool = 4;  // Giới hạn frame đang bay vào encoder; mailbox vẫn chỉ giữ frame mới nhất.
 
 struct PoolEntry {
     ComPtr<ID3D11Texture2D> texture;
@@ -122,6 +122,7 @@ bool Pipeline::runEpoch() {
     const auto minGap = std::chrono::microseconds(800'000 / params_.fps);  // không mã hóa nhanh hơn fps
     auto lastSubmit = Clock::now() - kRefreshInterval;
     int framesOut = 0;
+    uint64_t poolFullCount = 0;
     auto statsStart = Clock::now();
 
     auto onOutput = [&](EncodedFrame&& frame) {
@@ -176,7 +177,10 @@ bool Pipeline::runEpoch() {
             pool.push_back({tex, 0, false});
             slot = &pool.back();
         }
-        if (!slot) continue;  // encoder đang giữ hết texture: đợi output
+        if (!slot) {
+            ++poolFullCount;
+            continue;  // encoder đang giữ hết texture: đợi output
+        }
 
         const int64_t ts = std::chrono::duration_cast<std::chrono::nanoseconds>(now - epochStart).count() / 100;
         {
@@ -199,8 +203,9 @@ bool Pipeline::runEpoch() {
 
         if (now - statsStart >= std::chrono::seconds(10)) {
             const double secs = std::chrono::duration<double>(now - statsStart).count();
-            log("Video: {:.1f} fps", framesOut / secs);
+            log("Video: {:.1f} fps, encoder pool đầy {} lần", framesOut / secs, poolFullCount);
             framesOut = 0;
+            poolFullCount = 0;
             statsStart = now;
         }
     }

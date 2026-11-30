@@ -2,14 +2,14 @@
 
 ## Mục tiêu và trải nghiệm
 
-Người điều khiển chỉ nhập **ID máy tính** và **mật khẩu**. Không yêu cầu tài
-khoản người dùng. Host kiểm tra mật khẩu; mỗi Host tự tạo một khóa riêng và
-signaling server cấp ID trong lần chạy đầu, không cần người dùng cấu hình token
-dùng chung.
+Người điều khiển đăng nhập bằng **email/mật khẩu tài khoản**, sau đó chọn các
+Host đã ghép với tài khoản. Mỗi Host tự tạo khóa riêng và signaling server cấp ID;
+việc ghép dùng mã một lần có hạn 10 phút. Host chưa ghép vẫn giữ đường tương thích
+ID/mật khẩu cũ trong giai đoạn chuyển đổi.
 
-Signaling server chỉ chuyển SDP/ICE. Video và input đi WebRTC trực tiếp khi có
-thể; khi NAT/firewall không cho P2P thì dùng TURN. Host không cần mở cổng inbound
-trên router gia đình.
+Signaling server quản lý tài khoản/quyền thiết bị và chuyển SDP/ICE. Video và input
+đi WebRTC trực tiếp khi có thể; khi NAT/firewall không cho P2P thì dùng TURN. Host
+không cần mở cổng inbound trên router gia đình.
 
 ## Có bắt buộc thuê VPS không?
 
@@ -33,6 +33,13 @@ CGNAT hoặc NAT khó, tự host ở nhà có thể không truy cập được t
 - Host tự sinh khóa riêng lần đầu, bảo vệ khóa bằng Windows DPAPI và gửi khóa qua
   signaling để đăng ký ID. Server chỉ lưu SHA-256 của khóa trong
   `data/hosts.json`; registry phải được sao lưu/phục hồi cùng server.
+- Server hỗ trợ email/mật khẩu, bearer session, danh sách Host theo tài khoản và
+  mã ghép Host dùng một lần; account store nằm ở `data/accounts.json`. Host mới
+  hỗ trợ ghép bằng `--pair-code` và bỏ yêu cầu mật khẩu riêng khi tài khoản được
+  xác thực. Ứng dụng web/iOS đăng nhập và chọn thiết bị.
+- Account login và ghép máy yêu cầu HTTPS/WSS. Server kiểm tra chủ sở hữu trước
+  khi gửi quyền kết nối tới Host; signaling server và reverse proxy vẫn thuộc
+  ranh giới tin cậy.
 - Server cấp ID mới cho khóa Host lần đầu và giới hạn số lần đăng ký theo IP.
   Vì không có mã mời/tài khoản, cần WSS và theo dõi dung lượng registry nếu mở
   server công khai; người ngoài có thể đăng ký Host mới nhưng không thể chọn hay
@@ -45,8 +52,8 @@ CGNAT hoặc NAT khó, tự host ở nhà có thể không truy cập được t
   24 giờ cần kiểm thử hoặc phải có giới hạn thời lượng/gia hạn trước khi phát hành.
 - TURN username/password tĩnh (`-turn-user`/`-turn-pass`) vẫn có cho thử nghiệm,
   nhưng không dùng cách đó khi triển khai Internet.
-- Chưa có Android native, audio, thích nghi bitrate, quản lý tài khoản/thiết
-  bị, hoặc kiểm thử Internet đầy đủ.
+- Chưa có Android native, audio, thích nghi bitrate, xác minh email/khôi phục mật
+  khẩu, chia sẻ thiết bị, hoặc kiểm thử end-to-end account qua Internet.
 
 ## Giai đoạn 1 — Chuẩn bị endpoint và WSS
 
@@ -81,14 +88,16 @@ build signaling, tạo khóa TURN ngẫu nhiên và cài các dịch vụ system
 binary, web client và Go được cài ở `/var/opt/remotedesk`. Với Nginx, cấu hình
 mới được đặt riêng tại `/etc/nginx/conf.d/remotedesk.conf`, chuyển HTTPS/WSS về
 `127.0.0.1:8080` và không thay virtual host hiện hữu. Registry Host nằm ở
-`/var/lib/remotedesk/hosts.json`; signaling hiện chỉ lưu ID/hash khóa Host
-trong file này nên PostgreSQL không cần thiết và installer không cài/sửa DB.
+`/var/lib/remotedesk/hosts.json`; tài khoản và ghép thiết bị được lưu trong
+`/var/lib/remotedesk/accounts.json`. Hai file JSON này được bảo vệ bằng quyền
+file của service, PostgreSQL không cần thiết và installer không cài/sửa DB.
 Secret TURN nằm trong `/etc/remotedesk/` và không được đưa lên GitHub. Nếu gặp
 cấu hình Nginx/Caddy/Coturn không tương thích, script dừng thay vì tự ghi đè.
 
-Lưu ý: signaling hiện chưa có tài khoản hoặc mã mời quản trị Host. Chỉ đưa lên
-Internet khi bạn chấp nhận giới hạn này và dùng cho phạm vi tin cậy; chưa nên
-coi đây là dịch vụ public nhiều người dùng.
+Lưu ý: thay đổi tài khoản/ghép Host hiện có trong mã nguồn nhưng chưa được triển
+khai hoặc kiểm thử end-to-end trên VPS. Chưa có xác minh email, khôi phục mật khẩu,
+thu hồi thiết bị qua UI hay chia sẻ Host; chưa nên coi đây là dịch vụ public nhiều
+người dùng cho đến khi hoàn tất kiểm thử và bổ sung các quy trình này.
 
 1. Chọn điểm signaling có thể truy cập công khai: VPS, máy chủ/NAS tại nhà có
    public IP, hoặc dịch vụ hạ tầng phù hợp. Nếu tự host tại nhà, kiểm tra CGNAT
@@ -172,8 +181,8 @@ hạn không dùng lại được; thống kê phân biệt P2P và relay.
   phiên dài ngày không mất relay khi credential hết hạn.
 - Bảo vệ secret trên Windows bằng cơ chế lưu trữ phù hợp tài khoản/service; tránh
   đặt secret trong command line hoặc file cấu hình đọc được bởi mọi người dùng.
-- Xác định chính sách mật khẩu: độ dài, thời hạn, đổi mật khẩu, và cách chủ máy
-  chia sẻ mật khẩu an toàn. Không ghi mật khẩu vào log hay lưu ở trình duyệt.
+- Bổ sung xác minh email, đổi/khôi phục mật khẩu và thu hồi mọi phiên tài khoản;
+  hiện session mất hiệu lực khi signaling khởi động lại và chưa có khôi phục.
 - Thêm log vận hành tối thiểu (thời điểm, kết quả, Host ID đã che một phần), giới
   hạn truy cập log, xoay vòng log và quy trình ứng phó khi token/chứng chỉ bị lộ.
 - Cân nhắc reverse proxy/WAF và giới hạn kết nối; cấu hình rate limit đúng khi
@@ -184,8 +193,8 @@ hạn không dùng lại được; thống kê phân biệt P2P và relay.
 Kiểm thử tối thiểu trên Windows 10/11, iOS Safari/app, Chrome/Edge desktop và
 điện thoại Android qua trình duyệt:
 
-- Host online/offline, sai ID, sai mật khẩu, mật khẩu đúng, Host bận, reconnect
-  và signaling restart.
+- Đăng ký/đăng nhập, token hết hạn/đăng xuất, mã ghép đúng/sai/hết hạn/dùng lại,
+  quyền chủ tài khoản, Host online/offline/bận, reconnect và signaling restart.
 - Mạng Wi-Fi gia đình, mạng di động, VPN, NAT khó, UDP bị chặn, mất gói và
   chuyển mạng khi phiên đang mở.
 - Chuột, kéo-thả, cuộn, phím sticky, gõ tiếng Việt, khóa màn hình/đổi độ phân

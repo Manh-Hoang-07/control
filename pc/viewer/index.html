@@ -11,14 +11,14 @@
 </head>
 <body>
   <main id="connect" class="view">
-    <form id="connect-form" class="card" autocomplete="off">
+    <form id="account-form" class="card" autocomplete="on">
       <h1>RemoteDesk</h1>
-      <p class="sub">Điều khiển máy tính Windows từ xa</p>
-      <label>ID máy tính
-        <input id="host-id" inputmode="numeric" required placeholder="123456789">
+      <p class="sub">Đăng nhập để truy cập các máy tính đã ghép với tài khoản</p>
+      <label>Email
+        <input id="account-email" type="email" autocomplete="username" required>
       </label>
-      <label>Mật khẩu
-        <input id="password" type="password" required autocomplete="off">
+      <label>Mật khẩu tài khoản
+        <input id="account-password" type="password" autocomplete="current-password" minlength="12" required>
       </label>
       <details>
         <summary>Máy chủ</summary>
@@ -26,9 +26,25 @@
           <input id="server" spellcheck="false">
         </label>
       </details>
-      <button type="submit" id="btn-connect">Kết nối</button>
+      <button type="submit" id="btn-login">Đăng nhập</button>
+      <button type="button" id="btn-register">Tạo tài khoản</button>
       <p id="status" role="status"></p>
     </form>
+
+    <section id="devices-view" class="card" hidden>
+      <h1>Thiết bị của bạn</h1>
+      <p id="account-label" class="sub"></p>
+      <div id="device-list"></div>
+      <button type="button" id="btn-refresh-devices">Làm mới danh sách</button>
+      <button type="button" id="btn-pair">Ghép máy Host mới</button>
+      <div id="pair-code" hidden>
+        <p>Trên Windows chạy Host bằng mã này:</p>
+        <code id="pair-command"></code>
+        <p class="sub">Mã dùng một lần, hết hạn sau 10 phút. Không chia sẻ mã này.</p>
+      </div>
+      <button type="button" id="btn-logout">Đăng xuất</button>
+      <p id="devices-status" role="status"></p>
+    </section>
   </main>
 
   <section id="session" class="view" hidden>

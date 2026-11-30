@@ -24,33 +24,76 @@ RemoteDesk/
 
 | Thành phần | Trạng thái |
 |---|---|
-| Signaling server (Go) | Chạy được: tự đăng ký từng Host bằng khóa riêng, lưu registry bền vững, chuyển tiếp SDP/ICE, có thể cấp TURN REST credential ngắn hạn |
-| Windows Host | Chạy được: DXGI Desktop Duplication, tự chuyển sang Windows Graphics Capture khi DXGI không dùng được; chuyển màu và mã hóa H.264 hoàn toàn trên GPU (NVIDIA/Intel/AMD qua Media Foundation); WebRTC với playout-delay = 0; nhận chuột/phím/chữ |
-| PC điều khiển PC | Dùng web client trên Chrome/Edge (chuột, bàn phím, Keyboard Lock khi toàn màn hình) |
-| Điện thoại điều khiển PC | Web client trên Safari/Chrome (chạy ngay) và app iOS native (build qua GitHub Actions) |
+| Signaling server (Go) | Có email/mật khẩu, phiên bearer, danh sách thiết bị theo chủ tài khoản, mã ghép Host dùng một lần, quyền kết nối và TURN REST credential |
+| Windows Host | Chạy được: DXGI Desktop Duplication, tự chuyển sang Windows Graphics Capture rồi GDI BitBlt khi backend trước không dùng được; GDI mặc định dùng DIB, đường ghi thẳng vào texture D3D chỉ chạy trong phép đo A/B; chuyển màu và mã hóa H.264 trên GPU (NVIDIA/Intel/AMD qua Media Foundation); WebRTC với playout-delay = 0; nhận chuột/phím/chữ |
+| PC điều khiển PC | Web client đăng nhập tài khoản, chọn Host đã ghép trên Chrome/Edge |
+| Điện thoại điều khiển PC | Web client trên Safari/Chrome và app iOS native dùng tài khoản, chọn Host đã ghép |
+
+Luồng input Host hiện đưa sự kiện qua một worker riêng, theo dõi input desktop và gộp các gói di
+chuyển chuột đang chờ để tránh hàng đợi cũ. Hành vi này đã build nhưng chưa được xác nhận end-to-end
+trên màn hình khóa/đăng nhập.
 
 **Đã kiểm thử trên máy phát triển** (laptop NVIDIA RTX A1000 + Intel UHD): Host chụp 1920×1200
 qua Windows Graphics Capture, mã hóa bằng NVIDIA H.264 Encoder MFT, truyền P2P tới Chrome;
 jitter buffer phía nhận ≈ 0,3 ms, giải mã ≈ 0,5 ms/frame.
-**Chưa kiểm thử:** gửi chuột/phím thật, app iOS (cần build trên GitHub Actions), kết nối qua Internet.
+`--diag` so sánh đường GDI DIB với đường ghi trực tiếp vào texture D3D trên desktop người dùng;
+DXGI trả về `DXGI_ERROR_UNSUPPORTED` trên máy này. Trong lần đo gần nhất, cả hai đạt khoảng
+30 FPS; lần A/B gần nhất ghi p95 là 33,36 ms (DIB) và 33,49 ms (D3D trực tiếp), gần như tương
+đương trong phép thử ngắn. Chưa có bằng chứng đường D3D giảm độ trễ ổn định, nên Host vẫn mặc định
+dùng DIB.
+Chưa xác nhận A/B dưới SYSTEM/Winlogon hoặc so sánh CPU/RAM.
+**Kiểm thử capture-only dưới SYSTEM (baseline trước tối ưu lịch frame):** khi màn hình khóa nền được
+giữ khoảng 20 giây, GDI ghi 546 frame từ desktop `Default` (~26,5 FPS), pixel mẫu khác đen. Lúc mở
+khóa, desktop `Winlogon` hiện 3 frame trong khoảng 0,22 giây; cần kiểm tra riêng màn hình nhập thông
+tin Windows lâu hơn. Bản mới sửa lịch frame và chuyển desktop ngay khi BitBlt bị Access Denied; chưa
+đo lại dưới SYSTEM.
+`--diag-lock-screen` ghi thống kê pixel mẫu theo desktop; ở đường GDI trực tiếp, việc đọc pixel
+kiểm thử dùng staging texture và chỉ bật trong chế độ chẩn đoán.
+**Chưa kiểm thử:** điều khiển chuột/phím trên desktop khóa/đăng nhập, `SendSAS`, app iOS (cần build
+trên GitHub Actions), kết nối qua Internet.
 
-## Chạy thử trong mạng LAN
+## Đăng nhập và ghép máy
+
+1. Mở web client hoặc app iOS qua HTTPS, tạo tài khoản/đăng nhập. Mật khẩu tài khoản
+   phải dài ít nhất 12 ký tự.
+2. Chọn **Ghép máy Host mới** để tạo mã dùng một lần (hết hạn sau 10 phút).
+3. Trên máy Windows cần điều khiển, chạy Host mới với URL WSS và mã vừa tạo:
+
+   ```powershell
+   .\remotedesk-host.exe --server wss://remote.monmon.io.vn/ws --pair-code 12345678
+   ```
+
+4. Host đăng ký và hiện trong danh sách tài khoản. Chọn máy để kết nối; không cần
+   nhập ID/mật khẩu riêng cho máy đã ghép.
+
+Giữ nguyên `%LOCALAPPDATA%\RemoteDesk` khi cập nhật Host để giữ identity/ID. Mã ghép
+chỉ dùng một lần và phải được nhập trên máy Windows dự định ghép. Account store
+được lưu tại `/var/lib/remotedesk/accounts.json` khi cài VPS bằng installer; sao
+lưu file này cùng `hosts.json`.
+
+**Lưu ý:** account login và ghép máy bắt buộc HTTPS/WSS. Không dùng HTTP/WS công khai.
+Host chưa ghép vẫn giữ đường tương thích ID/mật khẩu cũ cho các client cũ; ứng dụng
+mới chỉ hiển thị và kết nối các Host thuộc tài khoản. Nếu VPS chưa có phiên bản mới,
+cần triển khai server trước khi sử dụng luồng này.
+
+## Chạy thử trong mạng LAN (legacy)
 
 ### 1. Signaling server
 
-Host tự tạo một khóa riêng lần đầu chạy; signaling server cấp ID và lưu hash
-khóa trong registry. Khóa được bảo vệ bằng Windows DPAPI theo tài khoản Windows
-hiện tại. Người điều khiển vẫn chỉ cần nhập ID và mật khẩu. Giữ lại file registry
-và sao lưu định kỳ để ID tiếp tục hoạt động sau khi server khởi động lại.
+Host tự tạo khóa riêng lần đầu chạy; signaling server cấp ID và lưu hash khóa trong
+registry. Khóa được bảo vệ bằng Windows DPAPI theo tài khoản Windows hiện tại.
+Giữ lại registry để ID tiếp tục hoạt động sau khi server khởi động lại.
 
 ```powershell
 cd server\signaling
 go build -o signaling.exe .
-.\signaling.exe -addr :8080 -web ..\..\pc\viewer -host-registry data\hosts.json
+.\signaling.exe -addr :8080 -web ..\..\pc\viewer -host-registry data\hosts.json -account-store data\accounts.json
 ```
 
-Server in ra các địa chỉ để mở trên PC/điện thoại, ví dụ `http://192.168.0.102:8080`.
-Lần đầu chạy, cho phép Windows Firewall mở cổng 8080 cho mạng Private.
+Account API cần HTTPS trực tiếp hoặc reverse proxy TLS tin cậy; lệnh trên chỉ phù hợp
+kiểm thử server/Host legacy trong LAN, không bật account login qua HTTP. Client legacy
+cũ mới dùng được luồng ID/mật khẩu trên cấu hình này.
+Lần đầu chạy, chỉ mở cổng cho mạng Private.
 Không xóa hoặc công khai `server\signaling\data\hosts.json`; file này giữ liên
 kết giữa ID và khóa riêng của từng Host.
 
@@ -63,18 +106,21 @@ cmake -S pc\host -B pc\host\build -A x64 -DCMAKE_TOOLCHAIN_FILE=D:/Source/vcpkg/
 cmake --build pc\host\build --config Release
 ```
 
-Chạy (mở bằng Explorer hoặc terminal của bạn, **không** chạy từ tiến trình nền bị giới hạn quyền):
+Chạy Host chưa ghép (legacy) bằng terminal của bạn:
 
 ```powershell
 pc\host\build\Release\remotedesk-host.exe --server ws://192.168.0.102:8080/ws
 ```
 
-Host in ra **ID máy** và **mật khẩu** (mật khẩu đổi mỗi lần chạy, hoặc đặt cố định bằng `--password`).
-Chỉ cần gửi file EXE cho máy mới: lần đầu chạy, Host tự đăng ký và server cấp ID.
+Host chưa ghép in ra **ID máy** và mật khẩu legacy. Để chuyển sang tài khoản,
+tạo mã ghép trong client và chạy Host mới với `--pair-code` như hướng dẫn bên trên.
+Lần đầu chạy, Host tự đăng ký và server cấp ID.
 Muốn giữ ID khi cập nhật EXE, chạy dưới cùng tài khoản Windows và giữ nguyên dữ
 liệu trong `%LOCALAPPDATA%\RemoteDesk`. Cài trên máy hoặc tài khoản Windows khác
 sẽ tạo identity/ID mới.
-Các tùy chọn khác: `--fps 60`, `--bitrate 12000` (kbps), `--max-width 1920`, `--output N`, `--list`, `--diag`.
+Các tùy chọn khác: `--fps 60`, `--bitrate 12000` (kbps), `--max-width 1920`, `--output N`, `--list`,
+`--diag`. Phép thử `--diag-lock-screen` chạy GDI capture-only trong 60 giây; để kiểm tra desktop khóa,
+chạy elevated dưới SYSTEM tương tác với desktop console.
 Log ghi tại `%LOCALAPPDATA%\RemoteDesk\host.log`.
 
 File `remotedesk-host.exe` link tĩnh: máy khác chỉ cần copy file này, **không** cần cài Visual Studio,
@@ -82,8 +128,8 @@ Go hay thư viện nào.
 
 ### 3. Điều khiển
 
-- **Từ PC khác hoặc điện thoại (trình duyệt):** mở `http://<ip-server>:8080`, nhập ID và mật khẩu.
-- **Từ app iOS:** nhập Signaling URL `ws://<ip-server>:8080/ws`, ID, mật khẩu.
+Mở web client hoặc app iOS qua HTTPS, đăng nhập tài khoản và chọn Host đang online.
+Host chưa ghép không xuất hiện trong danh sách tài khoản.
 
 Thao tác trên điện thoại:
 
@@ -119,8 +165,9 @@ xuất **IPA chưa ký** (artifact `RemoteDesk-ios-unsigned`).
 
 ## Giới hạn hiện tại (Giai đoạn 0)
 
-- Host chạy như ứng dụng thường, chưa phải Windows Service: chưa điều khiển được màn hình khóa,
-  hộp thoại UAC, màn hình đăng nhập (Giai đoạn 4).
+- Host chạy như ứng dụng thường, chưa phải Windows Service: chưa xác nhận điều khiển được màn hình khóa,
+  hộp thoại UAC hay màn hình đăng nhập. GDI BitBlt mới chỉ được kiểm thử trên desktop người dùng hiện tại;
+  xem [kế hoạch Host màn hình khóa](docs/ke_hoach_lock_screen.md).
 - Chưa có âm thanh (Giai đoạn 2), chưa triển khai/kiểm thử TURN. Signaling đã hỗ trợ cấp TURN REST
   credential ngắn hạn khi được cấu hình; xem [kế hoạch Internet](docs/ke_hoach_internet.md).
 - Bitrate cố định, chưa tự thích nghi theo mạng.

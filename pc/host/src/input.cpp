@@ -1,7 +1,9 @@
 #include "input.h"
 
+#include <chrono>
 #include <vector>
 
+#include "config.h"
 #include "log.h"
 #include "protocol.h"
 
@@ -21,15 +23,37 @@ constexpr ButtonFlags kButtons[5] = {
     {MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2},
 };
 
-// Khi Windows chuyển sang desktop khác (màn hình khóa, UAC), thread phải gắn lại
-// vào desktop đang nhận input thì SendInput mới có tác dụng (cần quyền phù hợp).
-void attachToInputDesktop() {
-    HDESK desk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
-    if (!desk) return;
-    if (!SetThreadDesktop(desk)) CloseDesktop(desk);
+bool getDesktopName(HDESK desktop, std::wstring& name) {
+    DWORD needed = 0;
+    GetUserObjectInformationW(desktop, UOI_NAME, nullptr, 0, &needed);
+    if (needed == 0) return false;
+    std::vector<wchar_t> buffer(needed / sizeof(wchar_t) + 1);
+    if (!GetUserObjectInformationW(desktop, UOI_NAME, buffer.data(),
+                                   static_cast<DWORD>(buffer.size() * sizeof(wchar_t)), &needed)) {
+        return false;
+    }
+    name.assign(buffer.data());
+    return true;
+}
+
+bool isMouseMove(const std::vector<INPUT>& inputs) {
+    return inputs.size() == 1 && inputs[0].type == INPUT_MOUSE &&
+           (inputs[0].mi.dwFlags & MOUSEEVENTF_MOVE) != 0;
 }
 
 }  // namespace
+
+InputInjector::InputInjector() : inputThread_([this] { inputLoop(); }) {}
+
+InputInjector::~InputInjector() {
+    releaseAll();
+    {
+        std::lock_guard lock(queueMutex_);
+        stopping_ = true;
+    }
+    queueCv_.notify_all();
+    if (inputThread_.joinable()) inputThread_.join();
+}
 
 void InputInjector::setTarget(const RECT& desktopRect) {
     std::lock_guard lock(mutex_);
@@ -82,10 +106,129 @@ void InputInjector::handleMessage(const std::byte* data, size_t size) {
 }
 
 void InputInjector::send(INPUT* inputs, UINT count) {
-    if (SendInput(count, inputs, sizeof(INPUT)) != count) {
-        attachToInputDesktop();
-        SendInput(count, inputs, sizeof(INPUT));
+    if (!inputs || count == 0) return;
+
+    std::vector<INPUT> batch(inputs, inputs + count);
+    const bool mouseMove = isMouseMove(batch);
+    std::unique_lock lock(queueMutex_);
+    if (stopping_) {
+        log("Bỏ input vì worker đã dừng");
+        return;
     }
+    if (mouseMove && !inputQueue_.empty() && isMouseMove(inputQueue_.back())) {
+        inputQueue_.back() = std::move(batch);
+    } else {
+        constexpr size_t kMaxQueuedBatches = 1024;
+        if (inputQueue_.size() >= kMaxQueuedBatches && mouseMove) {
+            log("Bỏ input di chuyển chuột: hàng đợi đầy");
+            return;
+        }
+        queueCv_.wait(lock, [this] {
+            return stopping_ || inputQueue_.size() < 1024;
+        });
+        if (stopping_) {
+            log("Bỏ input vì worker đã dừng");
+            return;
+        }
+        inputQueue_.push_back(std::move(batch));
+    }
+    lock.unlock();
+    queueCv_.notify_one();
+}
+
+void InputInjector::inputLoop() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+
+    HDESK attachedDesktop = nullptr;
+    std::wstring attachedName;
+    bool attached = false;
+    auto lastDesktopCheck = std::chrono::steady_clock::time_point{};
+    auto lastDesktopErrorLog = std::chrono::steady_clock::time_point{};
+    DWORD lastDesktopError = ERROR_SUCCESS;
+
+    auto switchToInputDesktop = [&](bool force) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!force && lastDesktopCheck != std::chrono::steady_clock::time_point{} &&
+            now - lastDesktopCheck < std::chrono::milliseconds(200)) {
+            return attached;
+        }
+        lastDesktopCheck = now;
+
+        HDESK target = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+        DWORD error = target ? ERROR_SUCCESS : GetLastError();
+        std::wstring targetName;
+        if (target && !getDesktopName(target, targetName)) {
+            error = GetLastError();
+            CloseDesktop(target);
+            target = nullptr;
+        }
+        if (!target) {
+            attached = false;
+            if (error != lastDesktopError ||
+                now - lastDesktopErrorLog >= std::chrono::seconds(5)) {
+                log("Không mở được input desktop cho SendInput ({})", error);
+                lastDesktopError = error;
+                lastDesktopErrorLog = now;
+            }
+            return false;
+        }
+
+        if (attached && targetName == attachedName) {
+            CloseDesktop(target);
+            return true;
+        }
+
+        std::wstring currentName;
+        HDESK current = GetThreadDesktop(GetCurrentThreadId());
+        const bool sameDesktop = current && getDesktopName(current, currentName) &&
+                                 currentName == targetName;
+        if (!sameDesktop && !SetThreadDesktop(target)) {
+            error = GetLastError();
+            CloseDesktop(target);
+            attached = false;
+            if (error != lastDesktopError ||
+                now - lastDesktopErrorLog >= std::chrono::seconds(5)) {
+                log("SetThreadDesktop cho SendInput lỗi {}", error);
+                lastDesktopError = error;
+                lastDesktopErrorLog = now;
+            }
+            return false;
+        }
+
+        if (attachedDesktop) CloseDesktop(attachedDesktop);
+        attachedDesktop = target;
+        attachedName = std::move(targetName);
+        attached = true;
+        lastDesktopError = ERROR_SUCCESS;
+        log("SendInput gắn vào input desktop '{}'", toUtf8(attachedName));
+        return true;
+    };
+
+    for (;;) {
+        std::vector<INPUT> batch;
+        {
+            std::unique_lock lock(queueMutex_);
+            queueCv_.wait(lock, [this] { return stopping_ || !inputQueue_.empty(); });
+            if (stopping_ && inputQueue_.empty()) break;
+            batch = std::move(inputQueue_.front());
+            inputQueue_.pop_front();
+        }
+        queueCv_.notify_all();
+
+        if (!switchToInputDesktop(false)) continue;
+        UINT sent = SendInput(static_cast<UINT>(batch.size()), batch.data(), sizeof(INPUT));
+        if (sent == 0) {
+            const std::wstring previousDesktop = attachedName;
+            if (switchToInputDesktop(true) && attachedName != previousDesktop) {
+                sent = SendInput(static_cast<UINT>(batch.size()), batch.data(), sizeof(INPUT));
+            }
+        }
+        if (sent != batch.size()) {
+            log("SendInput chỉ gửi {} trong {} sự kiện (lỗi {})", sent, batch.size(), GetLastError());
+        }
+    }
+
+    if (attachedDesktop) CloseDesktop(attachedDesktop);
 }
 
 void InputInjector::moveAbs(uint16_t nx, uint16_t ny) {

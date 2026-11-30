@@ -46,6 +46,8 @@ final class PeerSession: NSObject {
     private var remoteDescriptionSet = false
     private var connected = false
     private var ended = false
+    private var authenticated = false
+    private var hostId = ""
     private var timer: Timer?
     private var lastCursorSeq: UInt16?
     private var dcRtt: Double?
@@ -75,13 +77,15 @@ final class PeerSession: NSObject {
     // MARK: - vòng đời
 
     func connect(_ config: SessionConfig) {
+        hostId = config.hostId
+        authenticated = false
         signaling.onMessage = { [weak self] m in self?.handleSignal(m) }
         signaling.onClose = { [weak self] error in
             guard let self, !self.connected else { return }  // P2P vẫn chạy khi signaling rớt
             self.finish("Không kết nối được máy chủ: \(error ?? "")")
         }
         signaling.connect(url: config.server)
-        signaling.send(["type": "connect", "id": config.hostId, "password": config.password])
+        signaling.send(["type": "authenticate", "token": config.accountToken])
     }
 
     func close() {
@@ -110,6 +114,12 @@ final class PeerSession: NSObject {
 
     private func handleSignal(_ m: [String: Any]) {
         switch m["type"] as? String {
+        case "authenticated":
+            guard !authenticated else { return }
+            authenticated = true
+            signaling.send(["type": "connect", "id": hostId])
+        case "auth-error":
+            finish("Lỗi xác thực tài khoản: \(m["reason"] as? String ?? "unauthorized")")
         case "accepted":
             createPeer(iceServers: m["iceServers"] as? [[String: Any]] ?? [])
         case "rejected":
@@ -131,6 +141,8 @@ final class PeerSession: NSObject {
         case "bad-password": return "Sai mật khẩu"
         case "busy": return "Máy tính đang có phiên điều khiển khác"
         case "rate-limited": return "Thử quá nhiều lần, vui lòng đợi 1 phút"
+        case "unauthorized": return "Tài khoản không có quyền truy cập máy này"
+        case "not-paired": return "Máy này chưa được ghép với tài khoản"
         default: return "Bị từ chối (\(reason ?? "?"))"
         }
     }
@@ -507,7 +519,7 @@ final class PeerSession: NSObject {
                     }
                     let wanted = min(chunkSize, Int(expectedSize - sent))
                     guard let chunk = try file.read(upToCount: wanted), chunk.count == wanted else {
-                        throw CocoaError(.fileReadUnexpectedEOF)
+                        throw CocoaError(.fileReadCorruptFile)
                     }
                     while channel.readyState == .open && channel.bufferedAmount > 512 * 1024 &&
                             !Self.isOutgoingCancelled(self) {
