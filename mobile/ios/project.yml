@@ -32,12 +32,14 @@ targets:
         # Cho phép lấy log chẩn đoán (Documents/Logs) qua app Tệp / Finder.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        UIStatusBarHidden: true
         UIViewControllerBasedStatusBarAppearance: true
+        # Danh sách thiết bị hiện dọc; phiên điều khiển tự khóa ngang (AppDelegate.orientationLock).
         UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: Kết nối tới máy tính và máy chủ trong mạng nội bộ.

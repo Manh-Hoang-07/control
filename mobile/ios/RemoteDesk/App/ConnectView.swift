@@ -50,10 +50,122 @@ struct ConnectView: View {
     @State private var busy = false
     @State private var restoringSession = true
     @State private var sessionRestoreStarted = false
-    @State private var active: SessionConfig?
+    @State private var sessionActive = false
 
     var body: some View {
         NavigationView {
+            Group {
+                if !restoringSession && !token.isEmpty {
+                    deviceHome
+                } else {
+                    loginForm
+                }
+            }
+            .navigationTitle("RemoteDesk")
+        }
+        .navigationViewStyle(.stack)
+        .task {
+            await restoreSession()
+        }
+    }
+
+    // MARK: - màn danh sách thiết bị (dọc, dạng thẻ)
+
+    private var deviceHome: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if devices.isEmpty && !busy {
+                    Text("Chưa có thiết bị. Ghép Host Windows để bắt đầu.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                ForEach(devices) { device in
+                    DeviceCard(name: device.name, online: device.online) {
+                        connect(device)
+                    }
+                    .disabled(!device.online || busy)
+                }
+                pairCard
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundColor(status.hasPrefix("Lỗi") ? .red : .secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(16)
+        }
+        .refreshable { await loadDevices() }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                if busy { ProgressView() }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Text(accountEmail)
+                    Button {
+                        Task { await loadDevices() }
+                    } label: {
+                        Label("Làm mới danh sách", systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        Task { await createPairCode() }
+                    } label: {
+                        Label("Ghép máy Host mới", systemImage: "plus")
+                    }
+                    Button(role: .destructive) {
+                        Task { await logout() }
+                    } label: {
+                        Label("Đăng xuất", systemImage: "rectangle.portrait.and.arrow.right")
+                    }
+                } label: {
+                    Image(systemName: "person.crop.circle")
+                        .font(.title3)
+                }
+            }
+        }
+    }
+
+    private var pairCard: some View {
+        VStack(spacing: 10) {
+            Button {
+                Task { await createPairCode() }
+            } label: {
+                VStack(spacing: 8) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 30, weight: .regular))
+                    Text("Ghép máy Host mới")
+                        .font(.subheadline)
+                }
+                .frame(maxWidth: .infinity, minHeight: 120)
+            }
+            .disabled(busy)
+            if !pairCommand.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Chạy lệnh này trên máy Windows (mã dùng một lần, hết hạn sau 10 phút):")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    Text(pairCommand)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button {
+                        UIPasteboard.general.string = pairCommand
+                    } label: {
+                        Label("Sao chép lệnh", systemImage: "doc.on.doc")
+                            .font(.footnote)
+                    }
+                }
+                .padding([.horizontal, .bottom], 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(.secondarySystemBackground)))
+    }
+
+    // MARK: - màn đăng nhập
+
+    private var loginForm: some View {
             Form {
                 if restoringSession {
                     Section {
@@ -84,55 +196,6 @@ struct ConnectView: View {
                             .disabled(busy)
                         }
                     }
-                } else {
-                    Section(header: Text("Thiết bị của \(accountEmail)")) {
-                        if devices.isEmpty {
-                            Text("Chưa có thiết bị. Ghép Host Windows để bắt đầu.")
-                                .foregroundColor(.secondary)
-                        }
-                        ForEach(devices) { device in
-                            Button {
-                                connect(device)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(device.name)
-                                        Text(device.online ? "Đang trực tuyến" : "Ngoại tuyến")
-                                            .font(.footnote)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    if device.online {
-                                        Image(systemName: "chevron.right")
-                                            .foregroundColor(.secondary)
-                                    }
-                                }
-                            }
-                            .disabled(!device.online || busy)
-                        }
-                        Button("Làm mới danh sách") {
-                            Task { await loadDevices() }
-                        }
-                        .disabled(busy)
-                    }
-                    Section(header: Text("Ghép máy Host mới")) {
-                        Button("Tạo mã ghép máy") {
-                            Task { await createPairCode() }
-                        }
-                        .disabled(busy)
-                        if !pairCommand.isEmpty {
-                            Text("Chạy lệnh này trên máy Windows (mã dùng một lần, hết hạn sau 10 phút):")
-                                .font(.footnote)
-                            Text(pairCommand)
-                                .font(.system(.footnote, design: .monospaced))
-                                .textSelection(.enabled)
-                        }
-                    }
-                    Section {
-                        Button("Đăng xuất", role: .destructive) {
-                            Task { await logout() }
-                        }
-                    }
                 }
 
                 Section(header: Text("Máy chủ"), footer: Text("Dùng WSS/HTTPS khi kết nối qua Internet.")) {
@@ -149,20 +212,6 @@ struct ConnectView: View {
                     }
                 }
             }
-            .navigationTitle("RemoteDesk")
-        }
-        .navigationViewStyle(.stack)
-        .fullScreenCover(item: $active) { config in
-            SessionScreen(config: config) { reason in
-                status = reason
-                active = nil
-                Task { await loadDevices() }
-            }
-            .ignoresSafeArea()
-        }
-        .task {
-            await restoreSession()
-        }
     }
 
     @MainActor
@@ -313,7 +362,14 @@ struct ConnectView: View {
             status = "Lỗi: Signaling URL phải bắt đầu bằng ws:// hoặc wss://."
             return
         }
-        active = SessionConfig(server: url, hostId: device.id, accountToken: token)
+        guard !sessionActive else { return }
+        sessionActive = true
+        status = ""
+        SessionPresenter.present(SessionConfig(server: url, hostId: device.id, accountToken: token)) { reason in
+            sessionActive = false
+            status = reason
+            Task { await loadDevices() }
+        }
     }
 
     private func apiURL(_ path: String) -> URL? {
@@ -398,13 +454,57 @@ private enum APIClientError: LocalizedError {
     }
 }
 
-struct SessionScreen: UIViewControllerRepresentable {
-    let config: SessionConfig
-    let onEnd: (String) -> Void
+/// Thẻ thiết bị: khung 16:9 kiểu màn hình máy tính, nhãn Windows, tên và trạng thái.
+private struct DeviceCard: View {
+    let name: String
+    let online: Bool
+    let action: () -> Void
 
-    func makeUIViewController(context: Context) -> SessionViewController {
-        SessionViewController(config: config, onEnd: onEnd)
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                LinearGradient(colors: online
+                               ? [Color(red: 0.10, green: 0.32, blue: 0.62), Color(red: 0.05, green: 0.14, blue: 0.30)]
+                               : [Color(white: 0.22), Color(white: 0.12)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 54, weight: .thin))
+                    .foregroundColor(.white.opacity(online ? 0.85 : 0.4))
+                VStack {
+                    HStack {
+                        Spacer()
+                        Label("Windows", systemImage: "pc")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.blue))
+                            .foregroundColor(.white)
+                    }
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(online ? Color.green : Color.gray)
+                            .frame(width: 8, height: 8)
+                        Text(name)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text(online ? "· Trực tuyến" : "· Ngoại tuyến")
+                            .font(.caption)
+                            .opacity(0.8)
+                        Spacer()
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.black.opacity(0.45)))
+                }
+                .padding(10)
+            }
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14)
+                .stroke(online ? Color.blue : Color.clear, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
     }
-
-    func updateUIViewController(_ uiViewController: SessionViewController, context: Context) {}
 }

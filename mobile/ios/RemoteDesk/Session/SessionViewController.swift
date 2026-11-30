@@ -130,6 +130,8 @@ final class SessionViewController: UIViewController {
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
 
     // MARK: - vòng đời
 
@@ -164,6 +166,12 @@ final class SessionViewController: UIViewController {
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         UIApplication.shared.isIdleTimerDisabled = false
@@ -174,8 +182,8 @@ final class SessionViewController: UIViewController {
         canvas.bounds = view.bounds
         canvas.layer.position = .zero
         touchView.frame = view.bounds
-        let area = view.bounds.inset(by: view.safeAreaInsets)
-        videoView.frame = AVMakeRect(aspectRatio: videoSize, insideRect: area)
+        // Dùng toàn bộ màn hình (bỏ qua safe area) để hình to nhất; thanh Home đã tự ẩn.
+        videoView.frame = AVMakeRect(aspectRatio: videoSize, insideRect: view.bounds)
         applyZoom()
         placeCursor()
     }
@@ -215,7 +223,7 @@ final class SessionViewController: UIViewController {
             statusLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             statsLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
-            statsLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 52),
+            statsLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
         ])
     }
 
@@ -229,37 +237,60 @@ final class SessionViewController: UIViewController {
         return b
     }
 
+    private func makeIconButton(_ symbol: String, _ action: Selector) -> UIButton {
+        let b = UIButton(type: .system)
+        setIcon(b, symbol)
+        b.tintColor = .white
+        b.addTarget(self, action: action, for: .touchUpInside)
+        b.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            b.widthAnchor.constraint(equalToConstant: 40),
+            b.heightAnchor.constraint(equalToConstant: 40),
+        ])
+        return b
+    }
+
+    private func setIcon(_ button: UIButton, _ symbol: String) {
+        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        button.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
+    }
+
+    /// Thanh công cụ dọc, bám mép phải màn hình để không che nội dung phía trên.
     private func setupToolbar() {
         let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-        blur.layer.cornerRadius = 12
+        blur.layer.cornerRadius = 14
         blur.clipsToBounds = true
-        blur.alpha = 0.8
+        blur.alpha = 0.85
         blur.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(blur)
 
-        modeButton.setTitle("🖱 Touchpad", for: .normal)
-        modeButton.setTitleColor(.white, for: .normal)
-        modeButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        setIcon(modeButton, "cursorarrow.rays")
+        modeButton.tintColor = .white
         modeButton.addTarget(self, action: #selector(toggleMode), for: .touchUpInside)
+        modeButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            modeButton.widthAnchor.constraint(equalToConstant: 40),
+            modeButton.heightAnchor.constraint(equalToConstant: 40),
+        ])
 
-        toolbar.axis = .horizontal
+        toolbar.axis = .vertical
         toolbar.spacing = 2
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         [modeButton,
-         makeButton("⌨", #selector(toggleKeyboard)),
-         makeButton("1:1", #selector(resetZoom)),
-         makeButton("📊", #selector(toggleStats)),
-         makeButton("⇄", #selector(transferMenuTapped)),
-         makeButton("✕", #selector(disconnectTapped))].forEach { toolbar.addArrangedSubview($0) }
+         makeIconButton("keyboard", #selector(toggleKeyboard)),
+         makeIconButton("1.magnifyingglass", #selector(resetZoom)),
+         makeIconButton("chart.bar.xaxis", #selector(toggleStats)),
+         makeIconButton("arrow.left.arrow.right", #selector(transferMenuTapped)),
+         makeIconButton("xmark", #selector(disconnectTapped))].forEach { toolbar.addArrangedSubview($0) }
         blur.contentView.addSubview(toolbar)
 
         NSLayoutConstraint.activate([
-            blur.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            blur.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            toolbar.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 4),
-            toolbar.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -4),
-            toolbar.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 2),
-            toolbar.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -2),
+            blur.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -6),
+            blur.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            toolbar.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 2),
+            toolbar.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -2),
+            toolbar.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 4),
+            toolbar.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -4),
         ])
     }
 
@@ -335,7 +366,8 @@ final class SessionViewController: UIViewController {
 
     @objc private func toggleMode() {
         touchpadMode.toggle()
-        modeButton.setTitle(touchpadMode ? "🖱 Touchpad" : "👆 Chạm", for: .normal)
+        setIcon(modeButton, touchpadMode ? "cursorarrow.rays" : "hand.point.up.left")
+        showTransferStatus(touchpadMode ? "Chế độ Touchpad" : "Chế độ chạm trực tiếp")
         placeCursor()
     }
 
@@ -378,7 +410,7 @@ final class SessionViewController: UIViewController {
         menu.addAction(UIAlertAction(title: "Đóng", style: .cancel))
         if let popover = menu.popoverPresentationController {
             popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.safeAreaInsets.top + 24, width: 1, height: 1)
+            popover.sourceRect = CGRect(x: view.bounds.maxX - view.safeAreaInsets.right - 30, y: view.bounds.midY, width: 1, height: 1)
         }
         present(menu, animated: true)
     }
