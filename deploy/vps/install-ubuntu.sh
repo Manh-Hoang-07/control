@@ -396,11 +396,12 @@ fi
 printf '  UDP/TCP 3478, UDP 49160-49200 (TURN)\n'
 printf 'Không mở TCP 8080 ra Internet; signaling chỉ nghe localhost.\n'
 printf 'Domain phải trỏ DNS trực tiếp tới VPS (không bật proxy CDN cho TURN).\n'
-printf 'Lưu ý: signaling hiện chưa có tài khoản/mã mời quản trị; chỉ mở public khi chấp nhận giới hạn này.\n'
 if [[ "${HTTP_FRONTEND}" == "nginx" ]]; then
-    printf 'PostgreSQL không bị thay đổi; registry ID được lưu ở %s/hosts.json.\n' "${DATA_DIR}"
+    printf 'Host registry và account/device store được lưu tại %s/hosts.json và %s/accounts.json.\n' "${DATA_DIR}" "${DATA_DIR}"
     printf 'Kiểm tra dịch vụ: systemctl status remotedesk-signaling remotedesk-turn nginx\n'
 else
+    printf 'Host registry và account/device store được lưu tại %s/hosts.json và %s/accounts.json.\n' "${DATA_DIR}" "${DATA_DIR}"
     printf 'Kiểm tra dịch vụ: systemctl status remotedesk-signaling remotedesk-turn caddy\n'
 fi
+printf 'Account login/ghép máy yêu cầu HTTPS/WSS; chưa có xác minh email hoặc khôi phục mật khẩu.\n'
 printf 'Log signaling:   journalctl -u remotedesk-signaling -f\n'
