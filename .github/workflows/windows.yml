@@ -48,10 +48,27 @@ jobs:
       - name: Build
         run: cmake --build pc/host/build --config Release
 
+      - name: Cài Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Đóng gói bộ cài Host
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $compiler)) {
+            throw "Không tìm thấy Inno Setup compiler: $compiler"
+          }
+          & $compiler pc/host/installer/RemoteDeskHost.iss
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: remotedesk-host-windows-x64
           path: |
+            dist/RemoteDeskHost-Setup.exe
             pc/host/build/Release/remotedesk-host.exe
             pc/host/run-host-local.cmd
 

@@ -57,14 +57,21 @@ trên GitHub Actions), kết nối qua Internet.
 1. Mở web client hoặc app iOS qua HTTPS, tạo tài khoản/đăng nhập. Mật khẩu tài khoản
    phải dài ít nhất 12 ký tự.
 2. Chọn **Ghép máy Host mới** để tạo mã dùng một lần (hết hạn sau 10 phút).
-3. Trên máy Windows cần điều khiển, chạy Host mới với URL WSS và mã vừa tạo:
+3. Trên máy Windows cần điều khiển, chạy `RemoteDeskHost-Setup.exe`, nhập URL WSS
+   và mã vừa tạo. Bộ cài cài Host theo tài khoản Windows hiện tại, tạo shortcut,
+   rồi khởi chạy và ghép máy:
 
    ```powershell
-   .\remotedesk-host.exe --server wss://remote.monmon.io.vn/ws --pair-code 12345678
+   RemoteDeskHost-Setup.exe
    ```
 
 4. Host đăng ký và hiện trong danh sách tài khoản. Chọn máy để kết nối; không cần
    nhập ID/mật khẩu riêng cho máy đã ghép.
+
+Bộ cài được tạo tại `dist/RemoteDeskHost-Setup.exe` khi build Windows và được đính
+kèm trong artifact `remotedesk-host-windows-x64` của GitHub Actions. Đây là bản chưa
+ký số nên Windows có thể cảnh báo SmartScreen. Host chạy tương tác trong phiên người
+dùng; bộ cài này **chưa** cài Windows Service hoặc hỗ trợ điều khiển màn hình khóa.
 
 Giữ nguyên `%LOCALAPPDATA%\RemoteDesk` khi cập nhật Host để giữ identity/ID. Mã ghép
 chỉ dùng một lần và phải được nhập trên máy Windows dự định ghép. Account store

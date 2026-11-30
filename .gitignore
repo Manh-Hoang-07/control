@@ -1,6 +1,7 @@
 # Build output
 build/
 out/
+/dist/
 pc/host/build/
 pc/host/out/
 vcpkg_installed/
