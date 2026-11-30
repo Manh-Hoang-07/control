@@ -21,6 +21,36 @@ final class TouchForwardingView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { handler?.touchesUp(touches, cancelled: true) }
 }
 
+/// Chuyển frame sang RTCMTLVideoView với timestamp mới, tăng dần.
+///
+/// Host gửi playout-delay = 0 nên libwebrtc dùng chế độ low-latency và gán render time = 0 cho mọi frame,
+/// tức RTCVideoFrame.timeStampNs luôn bằng 0. RTCMTLVideoView bỏ qua frame có timeStampNs trùng frame đã vẽ
+/// (lastFrameTimeNs khởi tạo = 0), nên không vẽ frame nào: màn đen dù decode/render vẫn 30 fps.
+/// Chrome không bị vì không dùng view này.
+final class FreshTimestampRenderer: NSObject, RTCVideoRenderer {
+    private let target: RTCVideoRenderer
+    private let lock = NSLock()
+    private var lastNs: Int64 = 0
+
+    init(target: RTCVideoRenderer) {
+        self.target = target
+    }
+
+    func setSize(_ size: CGSize) {
+        target.setSize(size)
+    }
+
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        guard let frame else { return }
+        lock.lock()
+        var ns = Int64(CACurrentMediaTime() * 1_000_000_000)
+        if ns <= lastNs { ns = lastNs + 1 }
+        lastNs = ns
+        lock.unlock()
+        target.renderFrame(RTCVideoFrame(buffer: frame.buffer, rotation: frame.rotation, timeStampNs: ns))
+    }
+}
+
 /// Màn hình điều khiển: video từ máy tính + cử chỉ cảm ứng + bàn phím.
 ///
 /// Cử chỉ (giống web client):
@@ -58,6 +88,7 @@ final class SessionViewController: UIViewController {
 
     private let canvas = UIView()
     private let videoView = RTCMTLVideoView(frame: .zero)
+    private lazy var videoRenderer = FreshTimestampRenderer(target: videoView)
     private let cursorView = UIImageView()
     private let touchView = TouchForwardingView(frame: .zero)
     private let toolbar = UIStackView()
@@ -157,7 +188,7 @@ final class SessionViewController: UIViewController {
         guard !ended else { return }
         ended = true
         longPressTimer?.invalidate()
-        if let videoTrack { videoTrack.remove(videoView) }
+        if let videoTrack { videoTrack.remove(videoRenderer) }
         session.close()
         onEnd(reason)
     }
@@ -727,7 +758,7 @@ extension SessionViewController: RTCVideoViewDelegate {
 extension SessionViewController: PeerSessionDelegate {
     func peerSession(_ session: PeerSession, didReceiveVideoTrack track: RTCVideoTrack) {
         videoTrack = track
-        track.add(videoView)
+        track.add(videoRenderer)
         DiagnosticLog.shared.write("Gắn video track vào RTCMTLVideoView · frame \(videoView.frame)")
     }
 
