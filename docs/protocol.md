@@ -97,7 +97,7 @@ bỏ gói có `seq` cũ hơn gói đã xử lý (so sánh có xét tràn số 16
 
 Kênh `files` truyền dữ liệu trực tiếp giữa hai peer qua WebRTC DataChannel; signaling
 server chỉ thiết lập kết nối, không nhận nội dung file/clipboard. Mỗi phiên chỉ xử lý
-một file tại một thời điểm. Kích thước tối đa là 64 MiB/file; payload mỗi chunk tối đa
+một file tại một thời điểm. Kích thước tối đa là 64 GiB/file với Host, viewer Windows và app iOS (viewer web chỉ nhận tối đa 64 MiB vì gom file trong RAM); payload mỗi chunk tối đa
 32 KiB. Bên nhận luôn phải xác nhận trước khi file được truyền; Host cũng yêu cầu người
 dùng chọn file hoặc nơi lưu file. Trình duyệt tải file qua liên kết lưu/tải xuống và app
 iOS yêu cầu chọn nơi xuất file.

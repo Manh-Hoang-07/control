@@ -73,6 +73,27 @@ jobs:
             pc/host/build/Release/remotedesk-service.exe
             pc/host/run-host-local.cmd
 
+      - name: Configure Viewer
+        shell: pwsh
+        run: cmake -S pc/viewer-native -B pc/viewer-native/build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake"
+
+      - name: Build Viewer
+        run: cmake --build pc/viewer-native/build --config Release
+
+      - name: Đóng gói bộ cài Viewer
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $compiler pc/viewer-native/installer/RemoteDeskViewer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remotedesk-viewer-windows-x64
+          path: |
+            dist/RemoteDeskViewer-Setup.exe
+            pc/viewer-native/build/Release/remotedesk-viewer.exe
+
   server:
     runs-on: ubuntu-latest
     steps:

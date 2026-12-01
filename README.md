@@ -191,3 +191,18 @@ xuất **IPA chưa ký** (artifact `RemoteDesk-ios-unsigned`).
   luôn được mã hóa DTLS-SRTP. Khi đưa ra Internet phải dùng `wss://` với chứng chỉ thật; xem
   [kế hoạch triển khai Internet](docs/ke_hoach_internet.md).
 - Video có DRM (Netflix…) sẽ bị đen.
+
+### 3. Viewer Windows (điều khiển Windows từ Windows)
+
+App native `pc/viewer-native` (C++): đăng nhập tài khoản, chọn máy, xem video giải mã bằng GPU,
+gửi chuột/phím (kể cả phím Win, Alt+Tab), truyền file lớn tới 64 GiB ghi thẳng ra đĩa (kéo-thả được),
+clipboard văn bản. Build giống Host:
+
+```powershell
+cmake -S pc\viewer-native -B pc\viewer-native\build -A x64 -DCMAKE_TOOLCHAIN_FILE=D:/Source/vcpkg/scripts/buildsystems/vcpkg.cmake
+cmake --build pc\viewer-native\build --config Release
+```
+
+Bộ cài: `pc\viewer-native\installer\RemoteDeskViewer.iss` (Inno Setup) → `dist\RemoteDeskViewer-Setup.exe`.
+Phím tắt trong phiên: `Ctrl+Alt+Enter` toàn màn hình, `Ctrl+Alt+F12` bật/tắt gửi phím hệ thống.
+Log: `%LOCALAPPDATA%\RemoteDesk\viewer.log`. Chưa kiểm thử end-to-end giữa hai máy thật.

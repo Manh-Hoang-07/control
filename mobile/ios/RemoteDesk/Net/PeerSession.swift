@@ -54,7 +54,7 @@ final class PeerSession: NSObject {
     private var dcRtt: Double?
     private var prev: (t: Double, bytes: Double, frames: Double, jb: Double, jbn: Double)?
     private let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-    private let maxTransferBytes: Int64 = 64 * 1024 * 1024
+    private let maxTransferBytes: Int64 = 64 * 1024 * 1024 * 1024
     private let maxClipboardBytes = 64 * 1024
     private let fileChunkBytes = 32 * 1024
     private let fileTransferLock = NSLock()

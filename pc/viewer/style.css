@@ -189,7 +189,6 @@ button {
 #status.error, #devices-status.error { color: var(--danger); }
 
 #device-list { display: grid; gap: 8px; }
-.device-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .device-row button { flex: 0 0 auto; }
 .device-state { color: var(--muted); font-size: 13px; }
 #pair-code { padding: 10px; border: 1px solid var(--border); border-radius: 9px; }
@@ -260,7 +259,8 @@ button {
   overflow-x: auto;
 }
 
-#toolbar:hover, #toolbar:focus-within { opacity: 1; }
+#toolbar:hover, #toolbar:focus-within, #toolbar:active { opacity: 1; }
+@media (hover: none) { #toolbar { opacity: 0.9; } }
 #toolbar button { padding: 6px 10px; background: transparent; border-color: transparent; white-space: nowrap; }
 #toolbar button:hover { background: rgba(255, 255, 255, 0.08); }
 #toolbar .danger { color: var(--danger); }

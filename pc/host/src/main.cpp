@@ -47,7 +47,7 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-constexpr uint64_t kMaxTransferBytes = 64ull * 1024 * 1024;
+constexpr uint64_t kMaxTransferBytes = 64ull * 1024 * 1024 * 1024;  // 64 GiB; client native ghi thẳng ra đĩa
 constexpr size_t kTransferChunkBytes = 32 * 1024;
 constexpr size_t kTransferHeaderBytes = 36;
 constexpr size_t kMaxClipboardBytes = 64 * 1024;

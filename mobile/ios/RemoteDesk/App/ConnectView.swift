@@ -114,9 +114,10 @@ struct ConnectView: View {
             RenameDeviceSheet(
                 name: $renameText,
                 onSave: {
-                    if let dev = renamingDevice {
-                        await renameDevice(dev, to: renameText)
+                    guard let dev = renamingDevice else {
+                        return "Không tìm thấy thiết bị cần đổi tên."
                     }
+                    return await renameDevice(dev, to: renameText)
                 }
             )
         }
@@ -241,9 +242,11 @@ struct ConnectView: View {
                 Image(systemName: "arrow.clockwise")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white.opacity(0.85))
-                    .padding(8)
+                    .frame(width: 44, height: 44)
                     .background(Circle().fill(Color.white.opacity(0.08)))
+                    .contentShape(Circle())
             }
+            .accessibilityLabel("Làm mới danh sách")
             .disabled(refreshing)
         }
         .padding(14)
@@ -299,7 +302,10 @@ struct ConnectView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundColor(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Đóng mã ghép")
             }
             Text(pairCommand)
                 .font(.system(.caption, design: .monospaced))
