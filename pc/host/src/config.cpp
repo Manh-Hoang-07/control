@@ -177,6 +177,7 @@ bool parseArgs(int argc, wchar_t** argv, Config& cfg) {
         else if (a == L"--account-email") cfg.accountEmail = toUtf8(next());
         else if (a == L"--account-password") cfg.accountPassword = toUtf8(next());
         else if (a == L"--login") cfg.loginOnly = true;
+        else if (a == L"--link") { cfg.loginOnly = true; cfg.linkGui = true; }
         else if (a == L"--output") cfg.output = toInt(next(), 0);
         else if (a == L"--fps") cfg.fps = toInt(next(), 60);
         else if (a == L"--bitrate") cfg.bitrateKbps = toInt(next(), 12000);

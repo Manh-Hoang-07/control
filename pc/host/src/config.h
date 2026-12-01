@@ -12,6 +12,7 @@ struct Config {
     std::string accountEmail;
     std::string accountPassword;
     bool loginOnly = false;
+    bool linkGui = false;  // --link: cửa sổ đăng nhập đồ họa
     std::string registrationKey;
     bool accountPaired = false;
     int output = 0;        // chỉ số màn hình (0 = màn hình đầu tiên)

@@ -35,7 +35,11 @@ Source: "{#BuildDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\{#ServiceExeName}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Liên kết tài khoản RemoteDesk"; Filename: "{app}\{#AppExeName}"; Parameters: "--server ""{code:GetServerURL}"" --login"
+Name: "{autodesktop}\Liên kết tài khoản RemoteDesk"; Filename: "{app}\{#AppExeName}"; Parameters: "--server ""{code:GetServerURL}"" --link"; Flags: runminimized
+Name: "{group}\Liên kết tài khoản RemoteDesk"; Filename: "{app}\{#AppExeName}"; Parameters: "--server ""{code:GetServerURL}"" --link"; Flags: runminimized
+
+[Run]
+Filename: "{app}\{#AppExeName}"; Parameters: "--server ""{code:GetServerURL}"" --link"; Description: "Liên kết máy này với tài khoản RemoteDesk ngay (cửa sổ đăng nhập)"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
 Type: files; Name: "{commonappdata}\RemoteDesk\service.ini"
@@ -202,7 +206,7 @@ begin
   PairingPage := CreateInputQueryPage(wpSelectDir,
     'Cài RemoteDesk Host chạy nền',
     'Nhập địa chỉ máy chủ (mã ghép 8 số là tùy chọn)',
-    'Host sẽ chạy như Windows Service và tự khởi động cùng máy tính. Bạn có thể bỏ trống mã ghép và mở "Liên kết tài khoản RemoteDesk" trong Start Menu sau khi cài.');
+    'Host sẽ chạy như Windows Service và tự khởi động cùng máy tính. Bạn có thể bỏ trống mã ghép: cuối bước cài sẽ hiện cửa sổ đăng nhập tài khoản (cũng có biểu tượng "Liên kết tài khoản RemoteDesk" ngoài Desktop và Start Menu).');
   ConfigPath := ExpandConstant('{commonappdata}\RemoteDesk\service.ini');
   ExistingServer := GetIniString('Host', 'Server', '', ConfigPath);
   PairingPage.Add('Signaling URL (WSS):', False);

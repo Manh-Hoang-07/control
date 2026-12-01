@@ -35,6 +35,7 @@
 #include "capture.h"
 #include "config.h"
 #include "input.h"
+#include "link_gui.h"
 #include "log.h"
 #include "pipeline.h"
 #include "session.h"
@@ -52,6 +53,18 @@ constexpr size_t kTransferChunkBytes = 32 * 1024;
 constexpr size_t kTransferHeaderBytes = 36;
 constexpr size_t kMaxClipboardBytes = 64 * 1024;
 constexpr size_t kBufferedSendLimit = 512 * 1024;
+constexpr auto kLinkTimeout = std::chrono::seconds(25);
+
+// Kết quả của lần liên kết tài khoản (--login / --link): 0 = đang chạy, 1 = thành công, 2 = lỗi.
+std::atomic<int> g_linkResult{0};
+std::mutex g_linkMutex;
+std::string g_linkMessage;
+
+void setLinkResult(bool ok, const std::string& message) {
+    std::lock_guard lock(g_linkMutex);
+    g_linkMessage = message;
+    g_linkResult = ok ? 1 : 2;
+}
 
 enum class TransferMode { None, Sending, Receiving };
 
@@ -292,8 +305,13 @@ void Host::post(std::function<void()> task) {
 }
 
 int Host::run() {
+    const auto startedAt = Clock::now();
     connectSignaling();
     while (!stop_) {
+        if (cfg_.loginOnly && g_linkResult == 0 && Clock::now() - startedAt > kLinkTimeout) {
+            setLinkResult(false, "Không kết nối được máy chủ. Kiểm tra mạng và địa chỉ máy chủ.");
+            stop_ = true;
+        }
         std::function<void()> task;
         {
             std::unique_lock lock(taskMutex_);
@@ -422,6 +440,7 @@ void Host::onSignaling(const json& m) {
         ice_ = parseIceServers(m.value("iceServers", json::array()));
         if (cfg_.loginOnly) {
             std::printf("Da lien ket may tinh (ID: %s) voi tai khoan thanh cong!\n", cfg_.id.c_str());
+            setLinkResult(true, "Đã liên kết máy này (ID " + cfg_.id + ") với tài khoản. Máy sẽ xuất hiện trong danh sách của viewer.");
             stop_ = true;
             return;
         }
@@ -429,6 +448,15 @@ void Host::onSignaling(const json& m) {
     } else if (type == "error") {
         const std::string reason = m.value("reason", "");
         log("Server báo lỗi: {}", reason);
+        if (cfg_.loginOnly) {
+            std::string text = "Máy chủ báo lỗi: " + reason;
+            if (reason == "account-invalid-credentials") text = "Email hoặc mật khẩu tài khoản RemoteDesk không đúng.";
+            else if (reason == "id-in-use") text = "Máy này đang được một Host khác sử dụng. Hãy thử lại sau vài giây.";
+            else if (reason == "already-paired") text = "Máy này đã được ghép với một tài khoản.";
+            else if (reason == "rate-limited") text = "Thử quá nhiều lần, vui lòng đợi rồi thử lại.";
+            else if (reason == "pair-code-https-required") text = "Cần dùng địa chỉ wss:// (HTTPS).";
+            setLinkResult(false, text);
+        }
         if (reason == "id-in-use") {
             log("ID {} đang được một Host khác sử dụng. Dừng.", cfg_.id);
         } else if (reason == "unauthorized-host") {
@@ -938,6 +966,49 @@ int wmain(int argc, wchar_t** argv) {
                         o.rect.bottom - o.rect.top, o.rect.left, o.rect.top, o.adapter.c_str());
         }
         return 0;
+    }
+    if (cfg.linkGui) {
+        // Chế độ đồ họa: không dùng cửa sổ console, tự xin quyền Administrator để dừng/bật lại service.
+        FreeConsole();
+        if (!rd::isElevated()) {
+            if (rd::relaunchElevated(argc, argv)) return 0;
+            MessageBoxW(nullptr, L"Cần quyền Administrator để liên kết tài khoản.", L"RemoteDesk Host", MB_ICONWARNING);
+            return 1;
+        }
+        std::string linkIdentityError;
+        if (!rd::loadOrCreateHostIdentity(cfg.id, cfg.registrationKey, linkIdentityError)) {
+            const std::wstring text = L"Không thể tạo/đọc identity Host: " + std::wstring(linkIdentityError.begin(), linkIdentityError.end());
+            MessageBoxW(nullptr, text.c_str(), L"RemoteDesk Host", MB_ICONERROR);
+            return 1;
+        }
+        if (cfg.password.empty()) cfg.password = rd::randomPassword();
+        timeBeginPeriod(1);
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_LITE);
+        rtc::InitLogger(rtc::LogLevel::Warning);
+
+        // Service đang giữ ID này online; phải dừng để Host liên kết không bị "id-in-use".
+        rd::setHostServiceRunning(false);
+        const bool linked = rd::runLinkWindow(
+            cfg.accountEmail, cfg.server,
+            [&cfg](const std::string& email, const std::string& password) {
+                rd::Config attempt = cfg;
+                attempt.accountEmail = email;
+                attempt.accountPassword = password;
+                attempt.loginOnly = true;
+                rd::g_linkResult = 0;
+                {
+                    rd::Host host(attempt);
+                    host.run();
+                }
+                std::lock_guard lock(rd::g_linkMutex);
+                return rd::LinkAttemptResult{rd::g_linkResult == 1, rd::g_linkMessage};
+            });
+        rd::setHostServiceRunning(true);
+        MFShutdown();
+        CoUninitialize();
+        timeEndPeriod(1);
+        return linked ? 0 : 1;
     }
     if (cfg.loginOnly) {
         if (cfg.accountEmail.empty()) {

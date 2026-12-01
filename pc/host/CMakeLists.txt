@@ -28,6 +28,7 @@ add_executable(remotedesk-host
   src/pipeline.cpp
   src/input.cpp
   src/session.cpp
+  src/link_gui.cpp
   src/service.cpp
 )
 
@@ -47,7 +48,7 @@ target_link_libraries(remotedesk-host PRIVATE
   d3d11 dxgi
   mfplat mfuuid mf
   ole32 oleaut32 winmm user32 gdi32 windowsapp crypt32 comdlg32 shell32
-  advapi32 userenv wtsapi32)
+  advapi32 userenv wtsapi32 shell32)
 
 add_executable(remotedesk-service
   src/service_main.cpp
