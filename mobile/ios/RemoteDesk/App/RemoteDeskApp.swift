@@ -70,6 +70,7 @@ enum SessionPresenter {
                 controller = nil
             }
         }
+        controller!.modalPresentationCapturesStatusBarAppearance = true
         top.present(controller!, animated: true)
     }
 }

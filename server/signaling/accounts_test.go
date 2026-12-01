@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func accountRequest(h *hub, method, path, body, token string) *httptest.ResponseRecorder {
@@ -242,5 +243,106 @@ func TestSignalingAccountAuthenticationRequiresSecureTransport(t *testing.T) {
 	}
 	if response["reason"] != "https-required" {
 		t.Fatalf("insecure signaling authentication reason = %v, want https-required", response["reason"])
+	}
+}
+
+func TestSQLitePersistenceChangePasswordAndDeviceManagement(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "remotedesk.db")
+	dbStore, err := openSQLiteStore(dbPath, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbStore.Close()
+	hostKeys, accounts, sessions, err := dbStore.loadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &hub{
+		hosts:                map[string]*peer{},
+		sessions:             map[string]*session{},
+		accountSessions:      sessions,
+		pairCodes:            map[string]accountPairCode{},
+		attempts:             map[string][]time.Time{},
+		registrationAttempts: map[string][]time.Time{},
+		accountAttempts:      map[string][]time.Time{},
+		hostKeys:             hostKeys,
+		accounts:             accounts,
+		db:                   dbStore,
+	}
+
+	reg := accountRequest(h, http.MethodPost, "/api/auth/register",
+		`{"email":"user@example.test","password":"old password 1234"}`, "")
+	if reg.Code != http.StatusCreated {
+		t.Fatalf("register = %d, want 201", reg.Code)
+	}
+	var regRes struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(reg.Body.Bytes(), &regRes); err != nil {
+		t.Fatal(err)
+	}
+
+	// Host claims account directly via email/password + computer name.
+	hostPeer := &peer{out: make(chan []byte, 4), secureTransport: true, sessions: map[string]*session{}}
+	h.handle(hostPeer, msg{
+		"type":            "register",
+		"key":             strings.Repeat("b", 64),
+		"name":            "LAPTOP-HOANG",
+		"accountEmail":    "user@example.test",
+		"accountPassword": "old password 1234",
+	})
+	if hostPeer.role != "host" || hostPeer.hostID == "" {
+		t.Fatalf("direct host claim failed: role=%q id=%q", hostPeer.role, hostPeer.hostID)
+	}
+
+	// Change password.
+	chg := accountRequest(h, http.MethodPost, "/api/auth/change-password",
+		`{"currentPassword":"old password 1234","newPassword":"new password 5678"}`, regRes.Token)
+	if chg.Code != http.StatusNoContent {
+		t.Fatalf("change-password = %d, want 204: %s", chg.Code, chg.Body.String())
+	}
+
+	// Rename device.
+	ren := accountRequest(h, http.MethodPatch, "/api/devices/"+hostPeer.hostID,
+		`{"name":"PC Van Phong"}`, regRes.Token)
+	if ren.Code != http.StatusOK {
+		t.Fatalf("rename device = %d, want 200: %s", ren.Code, ren.Body.String())
+	}
+
+	// Re-open SQLite to verify persistence of sessions, new password, and device name.
+	_ = dbStore.Close()
+	dbStore2, err := openSQLiteStore(dbPath, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbStore2.Close()
+	hk2, acc2, sess2, err := dbStore2.loadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2 := &hub{
+		hosts:                map[string]*peer{},
+		sessions:             map[string]*session{},
+		accountSessions:      sess2,
+		pairCodes:            map[string]accountPairCode{},
+		attempts:             map[string][]time.Time{},
+		registrationAttempts: map[string][]time.Time{},
+		accountAttempts:      map[string][]time.Time{},
+		hostKeys:             hk2,
+		accounts:             acc2,
+		db:                   dbStore2,
+	}
+	me := accountRequest(h2, http.MethodGet, "/api/auth/me", "", regRes.Token)
+	if me.Code != http.StatusOK {
+		t.Fatalf("session lost after restart: %d", me.Code)
+	}
+	devs := accountRequest(h2, http.MethodGet, "/api/devices", "", regRes.Token)
+	if devs.Code != http.StatusOK || !strings.Contains(devs.Body.String(), "PC Van Phong") {
+		t.Fatalf("devices after restart = %d %s", devs.Code, devs.Body.String())
+	}
+	del := accountRequest(h2, http.MethodDelete, "/api/devices/"+hostPeer.hostID, "", regRes.Token)
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("delete device = %d, want 204", del.Code)
 	}
 }

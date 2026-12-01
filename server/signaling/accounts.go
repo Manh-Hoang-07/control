@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	accountSessionTTL  = 24 * time.Hour
 	pairCodeTTL        = 10 * time.Minute
 	passwordIterations = 310_000
 	minPasswordBytes   = 12
@@ -47,6 +46,7 @@ type accountStore struct {
 type accountDevice struct {
 	ID       string    `json:"id"`
 	OwnerID  string    `json:"ownerId"`
+	Name     string    `json:"name,omitempty"`
 	PairedAt time.Time `json:"pairedAt"`
 }
 
@@ -182,19 +182,25 @@ func (h *hub) handleAuthAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	switch strings.TrimSuffix(r.URL.Path, "/") {
-	case "/api/auth/register":
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	switch {
+	case path == "/api/auth/register":
 		h.handleAccountRegister(w, r)
-	case "/api/auth/login":
+	case path == "/api/auth/login":
 		h.handleAccountLogin(w, r)
-	case "/api/auth/logout":
+	case path == "/api/auth/logout":
 		h.handleAccountLogout(w, r)
-	case "/api/auth/me":
+	case path == "/api/auth/me":
 		h.handleAccountMe(w, r)
-	case "/api/devices":
+	case path == "/api/auth/change-password":
+		h.handleAccountChangePassword(w, r)
+	case path == "/api/devices":
 		h.handleAccountDevices(w, r)
-	case "/api/devices/pair-code":
+	case path == "/api/devices/pair-code":
 		h.handleCreatePairCode(w, r)
+	case strings.HasPrefix(path, "/api/devices/"):
+		deviceID := strings.TrimPrefix(path, "/api/devices/")
+		h.handleAccountDeviceItem(w, r, deviceID)
 	default:
 		writeAuthError(w, http.StatusNotFound, "not-found")
 	}
@@ -298,14 +304,23 @@ func (h *hub) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:    time.Now().UTC(),
 	}
 	h.accounts.Accounts[email] = record
-	if err := saveAccountStore(h.accountStorePath, h.accounts); err != nil {
+	if err := h.persistNewAccountLocked(record); err != nil {
 		delete(h.accounts.Accounts, email)
 		h.mu.Unlock()
 		log.Printf("cannot persist account: %v", err)
 		writeAuthError(w, http.StatusInternalServerError, "internal-error")
 		return
 	}
-	h.accountSessions[tokenHash] = accountSession{AccountID: record.ID, Email: email, ExpiresAt: expiresAt}
+	sess := accountSession{AccountID: record.ID, Email: email, ExpiresAt: expiresAt}
+	if h.db != nil {
+		if err := h.db.saveSession(tokenHash, sess); err != nil {
+			h.mu.Unlock()
+			log.Printf("cannot persist session: %v", err)
+			writeAuthError(w, http.StatusInternalServerError, "internal-error")
+			return
+		}
+	}
+	h.accountSessions[tokenHash] = sess
 	h.mu.Unlock()
 
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -356,8 +371,17 @@ func (h *hub) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, http.StatusInternalServerError, "internal-error")
 		return
 	}
+	sess := accountSession{AccountID: record.ID, Email: record.Email, ExpiresAt: expiresAt}
 	h.mu.Lock()
-	h.accountSessions[tokenHash] = accountSession{AccountID: record.ID, Email: record.Email, ExpiresAt: expiresAt}
+	if h.db != nil {
+		if err := h.db.saveSession(tokenHash, sess); err != nil {
+			h.mu.Unlock()
+			log.Printf("cannot persist account session: %v", err)
+			writeAuthError(w, http.StatusInternalServerError, "internal-error")
+			return
+		}
+	}
+	h.accountSessions[tokenHash] = sess
 	h.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":     token,
@@ -386,6 +410,9 @@ func (h *hub) handleAccountLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	delete(h.accountSessions, tokenHash)
+	if h.db != nil {
+		_ = h.db.deleteSession(tokenHash)
+	}
 	h.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -422,14 +449,223 @@ func (h *hub) handleAccountDevices(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		_, online := h.hosts[id]
+		displayName := device.Name
+		if displayName == "" {
+			displayName = id
+		}
 		devices = append(devices, map[string]any{
 			"id":     id,
-			"name":   id,
+			"name":   displayName,
 			"online": online,
 		})
 	}
 	h.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
+}
+
+func (h *hub) handleAccountChangePassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeAuthError(w, http.StatusMethodNotAllowed, "method-not-allowed")
+		return
+	}
+	tokenHash, ok := accountTokenHash(r)
+	if !ok {
+		writeAuthError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	h.mu.Lock()
+	session, sessOK := h.accountSessionForHashLocked(tokenHash)
+	if !sessOK {
+		h.mu.Unlock()
+		writeAuthError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	allowed := h.allowAccountAction(session.AccountID)
+	record, found := h.accounts.Accounts[session.Email]
+	h.mu.Unlock()
+	if !allowed {
+		writeAuthError(w, http.StatusTooManyRequests, "rate-limited")
+		return
+	}
+	if !found {
+		writeAuthError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	var input struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if !decodeAuthRequest(w, r, &input) {
+		return
+	}
+	if len(input.NewPassword) < minPasswordBytes || len(input.NewPassword) > maxPasswordBytes {
+		writeAuthError(w, http.StatusBadRequest, "invalid-new-password")
+		return
+	}
+	if !verifyAccountPassword(record.PasswordHash, input.CurrentPassword) {
+		writeAuthError(w, http.StatusUnauthorized, "invalid-credentials")
+		return
+	}
+	newHash, err := hashAccountPassword(input.NewPassword)
+	if err != nil {
+		log.Printf("cannot hash new password: %v", err)
+		writeAuthError(w, http.StatusInternalServerError, "internal-error")
+		return
+	}
+
+	h.mu.Lock()
+	record = h.accounts.Accounts[session.Email]
+	oldHash := record.PasswordHash
+	record.PasswordHash = newHash
+	h.accounts.Accounts[session.Email] = record
+	if err := h.persistPasswordLocked(record); err != nil {
+		record.PasswordHash = oldHash
+		h.accounts.Accounts[session.Email] = record
+		h.mu.Unlock()
+		log.Printf("cannot persist password change: %v", err)
+		writeAuthError(w, http.StatusInternalServerError, "internal-error")
+		return
+	}
+	for hash, sess := range h.accountSessions {
+		if sess.AccountID == session.AccountID && hash != tokenHash {
+			delete(h.accountSessions, hash)
+		}
+	}
+	if h.db != nil {
+		_ = h.db.deleteOtherSessions(session.AccountID, tokenHash)
+	}
+	h.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *hub) handleAccountDeviceItem(w http.ResponseWriter, r *http.Request, deviceID string) {
+	if !idPattern.MatchString(deviceID) {
+		writeAuthError(w, http.StatusNotFound, "not-found")
+		return
+	}
+	session, ok := h.accountSessionFromRequest(r)
+	if !ok {
+		writeAuthError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		var input struct {
+			Name string `json:"name"`
+		}
+		if !decodeAuthRequest(w, r, &input) {
+			return
+		}
+		name := sanitizeDeviceName(input.Name)
+		if name == "" {
+			writeAuthError(w, http.StatusBadRequest, "invalid-name")
+			return
+		}
+		h.mu.Lock()
+		device, exists := h.accounts.Devices[deviceID]
+		if !exists || device.OwnerID != session.AccountID {
+			h.mu.Unlock()
+			writeAuthError(w, http.StatusNotFound, "not-found")
+			return
+		}
+		oldName := device.Name
+		device.Name = name
+		h.accounts.Devices[deviceID] = device
+		if err := h.persistDeviceRenameLocked(device); err != nil {
+			device.Name = oldName
+			h.accounts.Devices[deviceID] = device
+			h.mu.Unlock()
+			log.Printf("cannot rename device: %v", err)
+			writeAuthError(w, http.StatusInternalServerError, "internal-error")
+			return
+		}
+		_, online := h.hosts[deviceID]
+		h.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"id": device.ID, "name": device.Name, "online": online})
+
+	case http.MethodDelete:
+		h.mu.Lock()
+		device, exists := h.accounts.Devices[deviceID]
+		if !exists || device.OwnerID != session.AccountID {
+			h.mu.Unlock()
+			writeAuthError(w, http.StatusNotFound, "not-found")
+			return
+		}
+		delete(h.accounts.Devices, deviceID)
+		if err := h.persistDeviceDeleteLocked(deviceID, session.AccountID); err != nil {
+			h.accounts.Devices[deviceID] = device
+			h.mu.Unlock()
+			log.Printf("cannot delete device: %v", err)
+			writeAuthError(w, http.StatusInternalServerError, "internal-error")
+			return
+		}
+		if host := h.hosts[deviceID]; host != nil {
+			for _, s := range host.sessions {
+				h.endSession(s, true, true)
+			}
+		}
+		h.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+
+	default:
+		w.Header().Set("Allow", http.MethodPatch+", "+http.MethodDelete)
+		writeAuthError(w, http.StatusMethodNotAllowed, "method-not-allowed")
+	}
+}
+
+func sanitizeDeviceName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		if r < 32 || r == 127 {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func (h *hub) persistNewAccountLocked(rec accountRecord) error {
+	if h.db != nil {
+		return h.db.insertAccount(rec)
+	}
+	return saveAccountStore(h.accountStorePath, h.accounts)
+}
+
+func (h *hub) persistPasswordLocked(rec accountRecord) error {
+	if h.db != nil {
+		return h.db.updateAccountPassword(rec.ID, rec.PasswordHash)
+	}
+	return saveAccountStore(h.accountStorePath, h.accounts)
+}
+
+func (h *hub) persistDeviceUpsertLocked(dev accountDevice) error {
+	if h.db != nil {
+		return h.db.upsertDevice(dev)
+	}
+	return saveAccountStore(h.accountStorePath, h.accounts)
+}
+
+func (h *hub) persistDeviceRenameLocked(dev accountDevice) error {
+	if h.db != nil {
+		return h.db.renameDevice(dev.ID, dev.OwnerID, dev.Name)
+	}
+	return saveAccountStore(h.accountStorePath, h.accounts)
+}
+
+func (h *hub) persistDeviceDeleteLocked(id, ownerID string) error {
+	if h.db != nil {
+		return h.db.deleteDevice(id, ownerID)
+	}
+	return saveAccountStore(h.accountStorePath, h.accounts)
 }
 
 func (h *hub) handleCreatePairCode(w http.ResponseWriter, r *http.Request) {
@@ -508,7 +744,7 @@ func (h *hub) accountSessionForHashLocked(tokenHash [32]byte) (accountSession, b
 	if !ok {
 		return accountSession{}, false
 	}
-	if time.Now().After(session.ExpiresAt) {
+	if !session.ExpiresAt.IsZero() && time.Now().After(session.ExpiresAt) {
 		delete(h.accountSessions, tokenHash)
 		return accountSession{}, false
 	}
@@ -530,7 +766,7 @@ func newAccountToken() (string, [32]byte, time.Time, error) {
 		return "", [32]byte{}, time.Time{}, fmt.Errorf("generate account token: %w", err)
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
-	return token, sha256.Sum256(tokenBytes), time.Now().Add(accountSessionTTL).UTC(), nil
+	return token, sha256.Sum256(tokenBytes), time.Time{}, nil
 }
 
 func newPairCode() (string, error) {

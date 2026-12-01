@@ -19,6 +19,7 @@ final class InputSender {
     private var motion: RTCDataChannel?
     private var events: RTCDataChannel?
     private var seqs: [UInt8: UInt16] = [:]
+    private var lastMotion: Data?
     private let lock = NSLock()
 
     func attach(motion: RTCDataChannel, events: RTCDataChannel) {
@@ -39,10 +40,20 @@ final class InputSender {
     // MARK: - API
 
     func mouseAbs(x: Double, y: Double) {
-        send(make(.mouseAbs, u16(x) + u16(y)), reliable: false)
+        let data = make(.mouseAbs, u16(x) + u16(y))
+        lock.lock()
+        lastMotion = data
+        lock.unlock()
+        send(data, reliable: false)
     }
 
     func mouseButton(_ button: Button, down: Bool) {
+        // Kênh motion không đảm bảo thứ tự/độ tin cậy: gửi lại vị trí mới nhất qua kênh tin cậy
+        // ngay trước nút chuột để click luôn rơi đúng chỗ (host bỏ qua nếu đã áp dụng vị trí đó).
+        lock.lock()
+        let pos = lastMotion
+        lock.unlock()
+        if let pos { send(pos, reliable: true) }
         send(make(.mouseButton, [button.rawValue, down ? 1 : 0]), reliable: true)
     }
 

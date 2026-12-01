@@ -22,6 +22,9 @@ void printUsage() {
         "  --server URL      signaling server (mac dinh ws://localhost:8080/ws)\n"
         "  --password PW     mat khau legacy cho Host chua ghep tai khoan\n"
         "  --pair-code CODE  ghep Host voi tai khoan RemoteDesk (ma dung mot lan, can WSS)\n"
+        "  --login           dang nhap tai khoan RemoteDesk de lien ket may nay (can WSS)\n"
+        "  --account-email E email tai khoan RemoteDesk (dung voi --login)\n"
+        "  --account-password P mat khau tai khoan RemoteDesk (dung voi --login)\n"
         "  Server tu cap ID; identity rieng duoc bao ve bang Windows DPAPI\n"
         "  --output N        man hinh can chia se (xem --list)\n"
         "  --fps N           khung hinh/giay (mac dinh 60)\n"
@@ -171,6 +174,9 @@ bool parseArgs(int argc, wchar_t** argv, Config& cfg) {
         if (a == L"--server") cfg.server = toUtf8(next());
         else if (a == L"--password") cfg.password = toUtf8(next());
         else if (a == L"--pair-code") cfg.pairCode = toUtf8(next());
+        else if (a == L"--account-email") cfg.accountEmail = toUtf8(next());
+        else if (a == L"--account-password") cfg.accountPassword = toUtf8(next());
+        else if (a == L"--login") cfg.loginOnly = true;
         else if (a == L"--output") cfg.output = toInt(next(), 0);
         else if (a == L"--fps") cfg.fps = toInt(next(), 60);
         else if (a == L"--bitrate") cfg.bitrateKbps = toInt(next(), 12000);

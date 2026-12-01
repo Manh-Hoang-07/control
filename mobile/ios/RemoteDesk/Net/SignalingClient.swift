@@ -28,6 +28,28 @@ final class SignalingClient {
         task = nil
     }
 
+    func sendAndClose(_ object: [String: Any]) {
+        guard let currentTask = task,
+              let data = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: data, encoding: .utf8) else {
+            close()
+            return
+        }
+        task = nil
+        var closed = false
+        let finishClose = {
+            guard !closed else { return }
+            closed = true
+            currentTask.cancel(with: .goingAway, reason: nil)
+        }
+        currentTask.send(.string(text)) { _ in
+            DispatchQueue.main.async { finishClose() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            finishClose()
+        }
+    }
+
     private func receive(_ task: URLSessionWebSocketTask) {
         task.receive { [weak self] result in
             guard let self, self.task === task else { return }

@@ -14,7 +14,7 @@ AppPublisher={#AppPublisher}
 DefaultDirName={autopf}\RemoteDesk
 UsePreviousAppDir=no
 DefaultGroupName={#AppName}
-DisableProgramGroupPage=yes
+DisableProgramGroupPage=no
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
@@ -33,6 +33,9 @@ Name: "{commonappdata}\RemoteDesk"
 [Files]
 Source: "{#BuildDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\{#ServiceExeName}"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\Liên kết tài khoản RemoteDesk"; Filename: "{app}\{#AppExeName}"; Parameters: "--server ""{code:GetServerURL}"" --login"
 
 [UninstallDelete]
 Type: files; Name: "{commonappdata}\RemoteDesk\service.ini"
@@ -198,8 +201,8 @@ var
 begin
   PairingPage := CreateInputQueryPage(wpSelectDir,
     'Cài RemoteDesk Host chạy nền',
-    'Nhập địa chỉ máy chủ và mã ghép',
-    'Host sẽ chạy như Windows Service và tự khởi động cùng máy tính. Mã ghép chỉ cần khi ghép Host lần đầu.');
+    'Nhập địa chỉ máy chủ (mã ghép 8 số là tùy chọn)',
+    'Host sẽ chạy như Windows Service và tự khởi động cùng máy tính. Bạn có thể bỏ trống mã ghép và mở "Liên kết tài khoản RemoteDesk" trong Start Menu sau khi cài.');
   ConfigPath := ExpandConstant('{commonappdata}\RemoteDesk\service.ini');
   ExistingServer := GetIniString('Host', 'Server', '', ConfigPath);
   PairingPage.Add('Signaling URL (WSS):', False);
@@ -207,13 +210,13 @@ begin
     PairingPage.Values[0] := ExistingServer
   else
     PairingPage.Values[0] := ExpandConstant('{param:SERVERURL|wss://remote.monmon.io.vn/ws}');
-  PairingPage.Add('Mã ghép máy (8 chữ số; để trống nếu Host đã ghép):', False);
+  PairingPage.Add('Mã ghép máy (8 chữ số, tùy chọn — có thể bỏ trống):', False);
   PairingPage.Values[1] := ExpandConstant('{param:PAIRCODE|}');
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
-  ServerURL, PairCode, ConfigPath: String;
+  ServerURL, PairCode: String;
   I: Integer;
 begin
   Result := True;
@@ -221,7 +224,6 @@ begin
 
   ServerURL := Trim(PairingPage.Values[0]);
   PairCode := Trim(PairingPage.Values[1]);
-  ConfigPath := ExpandConstant('{commonappdata}\RemoteDesk\service.ini');
   if (Length(ServerURL) < 10) or (CompareText(Copy(ServerURL, 1, 6), 'wss://') <> 0) then
   begin
     MsgBox('Signaling URL phải bắt đầu bằng wss://.', mbError, MB_OK);
@@ -231,12 +233,6 @@ begin
   if (Pos('"', ServerURL) > 0) or (Pos(' ', ServerURL) > 0) then
   begin
     MsgBox('Signaling URL không được chứa dấu ngoặc kép hoặc khoảng trắng.', mbError, MB_OK);
-    Result := False;
-    Exit;
-  end;
-  if (PairCode = '') and (not FileExists(ConfigPath)) then
-  begin
-    MsgBox('Cần nhập mã ghép máy khi cài Host lần đầu.', mbError, MB_OK);
     Result := False;
     Exit;
   end;

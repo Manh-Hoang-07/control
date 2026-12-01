@@ -49,6 +49,7 @@ final class PeerSession: NSObject {
     private var authenticated = false
     private var hostId = ""
     private var timer: Timer?
+    private var connectTimeoutTimer: Timer?
     private var lastCursorSeq: UInt16?
     private var dcRtt: Double?
     private var prev: (t: Double, bytes: Double, frames: Double, jb: Double, jbn: Double)?
@@ -95,17 +96,23 @@ final class PeerSession: NSObject {
         }
         signaling.connect(url: config.server)
         signaling.send(["type": "authenticate", "token": config.accountToken])
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 18, repeats: false) { [weak self] _ in
+            guard let self, !self.connected, !self.ended else { return }
+            self.finish("Hết thời gian kết nối (máy tính không phản hồi hoặc mạng bị chặn)")
+        }
     }
 
     func close() {
         guard !ended else { return }
         ended = true
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = nil
         timer?.invalidate()
         timer = nil
         input.detach()
         if let id = incomingFileID ?? outgoingFileID { sendFilesMessage(["t": "file-cancel", "id": id]) }
-        signaling.send(["type": "bye"])
-        signaling.close()
+        signaling.sendAndClose(["type": "bye"])
         resetFileTransfer(removePartial: true)
         channels.values.forEach { $0.close() }
         channels.removeAll()
@@ -753,6 +760,8 @@ extension PeerSession: RTCPeerConnectionDelegate {
             case .connected, .completed:
                 guard !self.connected else { return }
                 self.connected = true
+                self.connectTimeoutTimer?.invalidate()
+                self.connectTimeoutTimer = nil
                 self.startTimer()
                 self.delegate?.peerSessionDidConnect(self)
             case .failed:

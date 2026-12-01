@@ -31,18 +31,37 @@
       <p id="status" role="status"></p>
     </form>
 
-    <section id="devices-view" class="card" hidden>
-      <h1>Thiết bị của bạn</h1>
-      <p id="account-label" class="sub"></p>
-      <div id="device-list"></div>
-      <button type="button" id="btn-refresh-devices">Làm mới danh sách</button>
-      <button type="button" id="btn-pair">Ghép máy Host mới</button>
-      <div id="pair-code" hidden>
-        <p>Trên Windows chạy Host bằng mã này:</p>
-        <code id="pair-command"></code>
-        <p class="sub">Mã dùng một lần, hết hạn sau 10 phút. Không chia sẻ mã này.</p>
+    <section id="devices-view" class="card card-wide" hidden>
+      <div class="header-row">
+        <div>
+          <h1>Thiết bị của bạn</h1>
+          <p id="account-label" class="sub"></p>
+        </div>
+        <button type="button" id="btn-refresh-devices" class="btn-ghost" title="Làm mới">↻ Làm mới</button>
       </div>
-      <button type="button" id="btn-logout">Đăng xuất</button>
+      <div id="device-list"></div>
+      <div class="actions-grid">
+        <button type="button" id="btn-pair">Ghép bằng mã 8 số</button>
+        <button type="button" id="btn-toggle-pw">Đổi mật khẩu</button>
+      </div>
+      <form id="change-pw-form" class="sub-panel" hidden>
+        <label>Mật khẩu hiện tại
+          <input id="pw-current" type="password" autocomplete="current-password" required>
+        </label>
+        <label>Mật khẩu mới (tối thiểu 12 ký tự)
+          <input id="pw-new" type="password" autocomplete="new-password" minlength="12" required>
+        </label>
+        <div class="actions-grid">
+          <button type="submit" id="btn-save-pw" class="btn-primary">Lưu mật khẩu mới</button>
+          <button type="button" id="btn-cancel-pw" class="btn-ghost">Hủy</button>
+        </div>
+      </form>
+      <div id="pair-code" class="sub-panel" hidden>
+        <p>Trên Windows chạy Host bằng mã này (hoặc dùng "Liên kết tài khoản" trong Start Menu):</p>
+        <code id="pair-command"></code>
+        <p class="sub">Mã dùng một lần, hết hạn sau 10 phút.</p>
+      </div>
+      <button type="button" id="btn-logout" class="btn-danger-outline">Đăng xuất</button>
       <p id="devices-status" role="status"></p>
     </section>
   </main>

@@ -108,6 +108,37 @@ std::wstring safeFileName(const std::string& utf8) {
     return name;
 }
 
+std::string computerNameUtf8() {
+    wchar_t buf[MAX_COMPUTERNAME_LENGTH + 1] = {};
+    DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+    if (GetComputerNameW(buf, &size) && size > 0) {
+        return toUtf8(std::wstring(buf, size));
+    }
+    return {};
+}
+
+std::string readConsoleLine(bool hideInput) {
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD oldMode = 0;
+    const bool hasConsole = (hIn != INVALID_HANDLE_VALUE) && GetConsoleMode(hIn, &oldMode);
+    if (hasConsole && hideInput) {
+        SetConsoleMode(hIn, oldMode & ~ENABLE_ECHO_INPUT);
+    }
+    char buffer[1024] = {};
+    if (std::fgets(buffer, sizeof(buffer), stdin) == nullptr) {
+        buffer[0] = '\0';
+    }
+    if (hasConsole && hideInput) {
+        SetConsoleMode(hIn, oldMode);
+        std::printf("\n");
+    }
+    std::string line(buffer);
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+        line.pop_back();
+    }
+    return line;
+}
+
 bool setClipboardText(const std::string& utf8) {
     if (utf8.size() > kMaxClipboardBytes) return false;
     const std::wstring text = toWide(utf8);
@@ -309,7 +340,13 @@ void Host::connectSignaling() {
             if (!isCurrent()) return;
             log("Đã kết nối signaling server, đăng ký Host");
             json registration{{"type", "register"}, {"key", cfg_.registrationKey}};
+            const std::string hostName = computerNameUtf8();
+            if (!hostName.empty()) registration["name"] = hostName;
             if (!cfg_.pairCode.empty()) registration["pairCode"] = cfg_.pairCode;
+            if (!cfg_.accountEmail.empty() && !cfg_.accountPassword.empty()) {
+                registration["accountEmail"] = cfg_.accountEmail;
+                registration["accountPassword"] = cfg_.accountPassword;
+            }
             wsSend(registration);
         });
     });
@@ -380,8 +417,14 @@ void Host::onSignaling(const json& m) {
         cfg_.id = id;
         cfg_.accountPaired = m.value("accountPaired", false);
         cfg_.pairCode.clear();
+        cfg_.accountPassword.clear();
         rd::signalServiceRegistrationComplete();
         ice_ = parseIceServers(m.value("iceServers", json::array()));
+        if (cfg_.loginOnly) {
+            std::printf("Da lien ket may tinh (ID: %s) voi tai khoan thanh cong!\n", cfg_.id.c_str());
+            stop_ = true;
+            return;
+        }
         printBanner();
     } else if (type == "error") {
         const std::string reason = m.value("reason", "");
@@ -396,6 +439,8 @@ void Host::onSignaling(const json& m) {
             log("Ghép máy cần WSS; hãy dùng URL wss:// của máy chủ.");
         } else if (reason == "already-paired") {
             log("Host này đã được ghép với một tài khoản.");
+        } else if (reason == "account-invalid-credentials") {
+            log("Email hoặc mật khẩu tài khoản RemoteDesk không đúng.");
         } else if (reason == "registry-error") {
             log("Server không lưu được đăng ký Host; kiểm tra quyền ghi registry.");
         }
@@ -729,8 +774,13 @@ void Host::handleConnect(const json& m) {
         return reject("rate-limited");
     }
     if (session_) {
-        log("Từ chối {}: đang có phiên khác", ip);
-        return reject("busy");
+        if (accountAuthorized) {
+            log("Phiên mới từ {} (chủ tài khoản) thay thế phiên cũ {}", ip, session_->id());
+            endSession(session_->id(), "Thay thế bởi phiên mới", false);
+        } else {
+            log("Từ chối {}: đang có phiên khác", ip);
+            return reject("busy");
+        }
     }
     if (!accountAuthorized && !constantTimeEquals(m.value("password", ""), cfg_.password)) {
         failures_.push_back(now);
@@ -888,6 +938,22 @@ int wmain(int argc, wchar_t** argv) {
                         o.rect.bottom - o.rect.top, o.rect.left, o.rect.top, o.adapter.c_str());
         }
         return 0;
+    }
+    if (cfg.loginOnly) {
+        if (cfg.accountEmail.empty()) {
+            std::printf("Email tai khoan RemoteDesk: ");
+            std::fflush(stdout);
+            cfg.accountEmail = rd::readConsoleLine(false);
+        }
+        if (cfg.accountPassword.empty()) {
+            std::printf("Mat khau tai khoan RemoteDesk: ");
+            std::fflush(stdout);
+            cfg.accountPassword = rd::readConsoleLine(true);
+        }
+        if (cfg.accountEmail.empty() || cfg.accountPassword.empty()) {
+            std::fprintf(stderr, "Can nhap day du email va mat khau de lien ket tai khoan.\n");
+            return 1;
+        }
     }
     std::string identityError;
     if (!rd::loadOrCreateHostIdentity(cfg.id, cfg.registrationKey, identityError)) {

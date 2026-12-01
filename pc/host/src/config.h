@@ -9,6 +9,9 @@ struct Config {
     std::string id;
     std::string password;  // để trống = tạo ngẫu nhiên mỗi lần chạy
     std::string pairCode;
+    std::string accountEmail;
+    std::string accountPassword;
+    bool loginOnly = false;
     std::string registrationKey;
     bool accountPaired = false;
     int output = 0;        // chỉ số màn hình (0 = màn hình đầu tiên)

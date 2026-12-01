@@ -22,6 +22,11 @@ const ui = {
   pairCode: $('#pair-code'),
   pairCommand: $('#pair-command'),
   logoutBtn: $('#btn-logout'),
+  togglePwBtn: $('#btn-toggle-pw'),
+  changePwForm: $('#change-pw-form'),
+  pwCurrent: $('#pw-current'),
+  pwNew: $('#pw-new'),
+  cancelPwBtn: $('#btn-cancel-pw'),
   devicesStatus: $('#devices-status'),
   status: $('#status'),
   stage: $('#stage'),
@@ -86,6 +91,27 @@ ui.registerBtn.addEventListener('click', () => authenticateAccount('register'));
 ui.refreshDevicesBtn.addEventListener('click', refreshDevices);
 ui.pairBtn.addEventListener('click', createPairCode);
 ui.logoutBtn.addEventListener('click', logoutAccount);
+ui.togglePwBtn.addEventListener('click', () => { ui.changePwForm.hidden = !ui.changePwForm.hidden; });
+ui.cancelPwBtn.addEventListener('click', () => {
+  ui.changePwForm.hidden = true;
+  ui.pwCurrent.value = '';
+  ui.pwNew.value = '';
+});
+ui.changePwForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  changePassword();
+});
+
+const savedToken = load('rd.token');
+const savedEmail = load('rd.email');
+if (savedToken) {
+  accountToken = savedToken;
+  accountEmail = savedEmail || '';
+  ui.accountLabel.textContent = accountEmail;
+  ui.accountForm.hidden = true;
+  ui.devicesView.hidden = false;
+  refreshDevices();
+}
 
 function load(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function save(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
@@ -136,6 +162,8 @@ async function authenticateAccount(action) {
     }
     accountToken = result.token;
     accountEmail = result.account.email;
+    save('rd.token', accountToken);
+    save('rd.email', accountEmail);
     ui.accountPassword.value = '';
     ui.accountLabel.textContent = accountEmail;
     ui.accountForm.hidden = true;
@@ -151,15 +179,19 @@ async function authenticateAccount(action) {
   }
 }
 
-async function accountFetch(path, method = 'GET') {
-  const response = await fetch(`${apiBase()}${path}`, {
-    method,
-    headers: { Authorization: `Bearer ${accountToken}` },
-  });
+async function accountFetch(path, method = 'GET', bodyObj = null) {
+  const headers = { Authorization: `Bearer ${accountToken}` };
+  const options = { method, headers };
+  if (bodyObj !== null) {
+    headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(bodyObj);
+  }
+  const response = await fetch(`${apiBase()}${path}`, options);
   const result = response.status === 204 ? {} : await response.json();
   if (response.status === 401) {
     accountToken = '';
     accountEmail = '';
+    save('rd.token', '');
     ui.accountForm.hidden = false;
     ui.devicesView.hidden = true;
     setStatus('Phiên đăng nhập hết hạn. Đăng nhập lại.', true);
@@ -175,22 +207,88 @@ async function refreshDevices() {
     for (const device of result.devices || []) {
       const row = document.createElement('div');
       row.className = 'device-row';
-      const label = document.createElement('span');
-      label.textContent = device.name || device.id;
+
+      const info = document.createElement('div');
+      info.className = 'device-info';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'device-name';
+      nameEl.textContent = device.name || device.id;
+      const meta = document.createElement('div');
+      meta.className = 'device-meta';
+      const dot = document.createElement('span');
+      dot.className = `dot${device.online ? ' online' : ''}`;
       const state = document.createElement('span');
-      state.className = 'device-state';
-      state.textContent = device.online ? 'Đang trực tuyến' : 'Ngoại tuyến';
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = 'Kết nối';
-      button.disabled = !device.online;
-      button.addEventListener('click', () => connectDevice(device.id));
-      row.append(label, state, button);
+      state.textContent = `${device.online ? 'Trực tuyến' : 'Ngoại tuyến'} · ID ${device.id}`;
+      meta.append(dot, state);
+      info.append(nameEl, meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'device-actions';
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'btn-ghost';
+      renameBtn.title = 'Đổi tên';
+      renameBtn.textContent = '✎';
+      renameBtn.addEventListener('click', async () => {
+        const nextName = prompt('Nhập tên mới cho máy tính:', device.name || device.id);
+        if (!nextName || !nextName.trim()) return;
+        try {
+          await accountFetch(`/api/devices/${device.id}`, 'PATCH', { name: nextName.trim() });
+          await refreshDevices();
+        } catch (err) {
+          setDevicesStatus(err.message || 'Không đổi được tên thiết bị.', true);
+        }
+      });
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'btn-ghost';
+      deleteBtn.title = 'Gỡ thiết bị';
+      deleteBtn.textContent = '🗑';
+      deleteBtn.addEventListener('click', async () => {
+        if (!confirm(`Gỡ máy "${device.name || device.id}" khỏi tài khoản?`)) return;
+        try {
+          await accountFetch(`/api/devices/${device.id}`, 'DELETE');
+          await refreshDevices();
+        } catch (err) {
+          setDevicesStatus(err.message || 'Không gỡ được thiết bị.', true);
+        }
+      });
+
+      const connectBtn = document.createElement('button');
+      connectBtn.type = 'button';
+      connectBtn.className = 'btn-connect';
+      connectBtn.textContent = 'Kết nối';
+      connectBtn.disabled = !device.online;
+      connectBtn.addEventListener('click', () => connectDevice(device.id));
+
+      actions.append(renameBtn, deleteBtn, connectBtn);
+      row.append(info, actions);
       ui.deviceList.append(row);
     }
-    setDevicesStatus(result.devices?.length ? '' : 'Chưa có thiết bị. Ghép Host mới để bắt đầu.');
+    setDevicesStatus(result.devices?.length ? '' : 'Chưa có thiết bị. Mở "Liên kết tài khoản RemoteDesk" trên Windows hoặc ghép bằng mã.');
   } catch (error) {
     setDevicesStatus(error.message || 'Không tải được danh sách máy.', true);
+  }
+}
+
+async function changePassword() {
+  const currentPassword = ui.pwCurrent.value;
+  const newPassword = ui.pwNew.value;
+  if (!currentPassword || newPassword.length < 12) {
+    setDevicesStatus('Mật khẩu mới phải có ít nhất 12 ký tự.', true);
+    return;
+  }
+  try {
+    await accountFetch('/api/auth/change-password', 'POST', { currentPassword, newPassword });
+    ui.pwCurrent.value = '';
+    ui.pwNew.value = '';
+    ui.changePwForm.hidden = true;
+    setDevicesStatus('Đã đổi mật khẩu thành công.');
+  } catch (error) {
+    const msg = error.message === 'invalid-credentials' ? 'Mật khẩu hiện tại không đúng.' : (error.message || 'Không đổi được mật khẩu.');
+    setDevicesStatus(msg, true);
   }
 }
 
@@ -218,6 +316,8 @@ async function logoutAccount() {
   }
   accountToken = '';
   accountEmail = '';
+  save('rd.token', '');
+  save('rd.email', '');
   ui.accountForm.hidden = false;
   ui.devicesView.hidden = true;
   ui.pairCode.hidden = true;

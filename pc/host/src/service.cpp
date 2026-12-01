@@ -126,6 +126,12 @@ bool launchAgent(DWORD sessionId, const std::wstring& server, const std::wstring
     }
     CloseHandle(sessionToken);
 
+    DWORD uiAccess = 1;
+    if (!SetTokenInformation(primaryToken, TokenUIAccess, &uiAccess, sizeof(uiAccess))) {
+        logService(L"Warning: could not set TokenUIAccess for Host agent (error " +
+                   std::to_wstring(GetLastError()) + L").");
+    }
+
     if (!CreateEnvironmentBlock(&environment, primaryToken, FALSE)) {
         failureCode = GetLastError();
         CloseHandle(primaryToken);

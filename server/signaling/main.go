@@ -87,9 +87,15 @@ func (h *hub) authorizeHost(key string) (string, string, error) {
 		return "", "registry-error", err
 	}
 	h.hostKeys[id] = keyHash
-	if err := saveHostRegistry(h.registryPath, h.hostKeys); err != nil {
+	var errSave error
+	if h.db != nil {
+		errSave = h.db.saveHostKey(id, keyHash)
+	} else {
+		errSave = saveHostRegistry(h.registryPath, h.hostKeys)
+	}
+	if errSave != nil {
 		delete(h.hostKeys, id)
-		return "", "registry-error", err
+		return "", "registry-error", errSave
 	}
 	return id, "", nil
 }
@@ -128,6 +134,7 @@ type hub struct {
 	accountAttempts      map[string][]time.Time
 	hostKeys             map[string]string
 	accounts             accountStore
+	db                   *sqliteStore
 	registryPath         string
 	accountStorePath     string
 	lastAttemptCleanup   time.Time
@@ -206,6 +213,7 @@ func main() {
 	webDir := flag.String("web", "../../pc/viewer", "thư mục web client (rỗng = không phục vụ)")
 	registryPath := flag.String("host-registry", "data/hosts.json", "file lưu ID và hash khóa riêng của Host")
 	accountStorePath := flag.String("account-store", "data/accounts.json", "file lưu tài khoản người dùng")
+	dbPath := flag.String("db", "", "file SQLite lưu tài khoản, thiết bị và phiên (mặc định remotedesk.db cùng thư mục account-store)")
 	stun := flag.String("stun", "stun:stun.l.google.com:19302", "danh sách STUN, cách nhau bởi dấu phẩy")
 	turnURL := flag.String("turn", "", "TURN URL (ví dụ turn:turn.example.com:3478?transport=udp)")
 	turnUser := flag.String("turn-user", "", "TURN username")
@@ -217,13 +225,18 @@ func main() {
 	keyFile := flag.String("key", "", "file khóa TLS")
 	flag.Parse()
 
-	hostKeys, registryErr := loadHostRegistry(*registryPath)
-	if registryErr != nil {
-		log.Fatal(registryErr)
+	resolvedDBPath := *dbPath
+	if resolvedDBPath == "" {
+		resolvedDBPath = filepath.Join(filepath.Dir(*accountStorePath), "remotedesk.db")
 	}
-	accounts, accountErr := loadAccountStore(*accountStorePath)
-	if accountErr != nil {
-		log.Fatal(accountErr)
+	dbStore, dbErr := openSQLiteStore(resolvedDBPath, *registryPath, *accountStorePath)
+	if dbErr != nil {
+		log.Fatal(dbErr)
+	}
+	defer dbStore.Close()
+	hostKeys, accounts, accountSessions, loadErr := dbStore.loadAll()
+	if loadErr != nil {
+		log.Fatal(loadErr)
 	}
 	if *turnURL == "" && (turnRESTSecret != "" || *turnUser != "" || *turnPass != "") {
 		log.Fatal("cần cấu hình -turn khi bật xác thực TURN")
@@ -245,13 +258,14 @@ func main() {
 	h := &hub{
 		hosts:                map[string]*peer{},
 		sessions:             map[string]*session{},
-		accountSessions:      map[[32]byte]accountSession{},
+		accountSessions:      accountSessions,
 		pairCodes:            map[string]accountPairCode{},
 		attempts:             map[string][]time.Time{},
 		registrationAttempts: map[string][]time.Time{},
 		accountAttempts:      map[string][]time.Time{},
 		hostKeys:             hostKeys,
 		accounts:             accounts,
+		db:                   dbStore,
 		registryPath:         *registryPath,
 		accountStorePath:     *accountStorePath,
 		turnURL:              *turnURL,
@@ -432,9 +446,31 @@ func (h *hub) handle(p *peer, m msg) {
 			send(p, msg{"type": "error", "reason": "unauthorized-host"})
 			return
 		}
+		deviceName := sanitizeDeviceName(str(m["name"]))
 		pairCode := str(m["pairCode"])
+		claimEmail := str(m["accountEmail"])
+		claimPassword := str(m["accountPassword"])
+		var claimAccountID string
 		var pairing accountPairCode
-		if pairCode != "" {
+		if claimEmail != "" || claimPassword != "" {
+			if !p.secureTransport {
+				p.role = "rejected"
+				send(p, msg{"type": "error", "reason": "pair-code-https-required"})
+				return
+			}
+			email, validEmail := normalizeAccountEmail(claimEmail)
+			rec, found := h.accounts.Accounts[email]
+			hash := rec.PasswordHash
+			if !validEmail || !found {
+				hash = dummyAccountPasswordHash
+			}
+			if !verifyAccountPassword(hash, claimPassword) || !validEmail || !found {
+				p.role = "rejected"
+				send(p, msg{"type": "error", "reason": "account-invalid-credentials"})
+				return
+			}
+			claimAccountID = rec.ID
+		} else if pairCode != "" {
 			if !p.secureTransport {
 				p.role = "rejected"
 				send(p, msg{"type": "error", "reason": "pair-code-https-required"})
@@ -462,6 +498,8 @@ func (h *hub) handle(p *peer, m msg) {
 					return
 				}
 				pairCode = ""
+			} else {
+				claimAccountID = pairing.AccountID
 			}
 		}
 		id, reason, err := h.authorizeHost(key)
@@ -477,17 +515,26 @@ func (h *hub) handle(p *peer, m msg) {
 			send(p, msg{"type": "error", "reason": "id-in-use"})
 			return
 		}
-		if pairCode != "" {
+		if claimAccountID != "" {
 			if device, alreadyPaired := h.accounts.Devices[id]; alreadyPaired {
-				if device.OwnerID != pairing.AccountID {
+				if device.OwnerID != claimAccountID {
 					p.role = "rejected"
 					send(p, msg{"type": "error", "reason": "already-paired"})
 					return
 				}
+				if (device.Name == "" || device.Name == id) && deviceName != "" {
+					device.Name = deviceName
+					h.accounts.Devices[id] = device
+					_ = h.persistDeviceRenameLocked(device)
+				}
 			} else {
-				device := accountDevice{ID: id, OwnerID: pairing.AccountID, PairedAt: time.Now().UTC()}
+				nameToSave := deviceName
+				if nameToSave == "" {
+					nameToSave = id
+				}
+				device := accountDevice{ID: id, OwnerID: claimAccountID, Name: nameToSave, PairedAt: time.Now().UTC()}
 				h.accounts.Devices[id] = device
-				if err := saveAccountStore(h.accountStorePath, h.accounts); err != nil {
+				if err := h.persistDeviceUpsertLocked(device); err != nil {
 					delete(h.accounts.Devices, id)
 					p.role = "rejected"
 					log.Printf("cannot persist Host pairing: %v", err)
@@ -495,7 +542,15 @@ func (h *hub) handle(p *peer, m msg) {
 					return
 				}
 			}
-			delete(h.pairCodes, pairCode)
+			if pairCode != "" {
+				delete(h.pairCodes, pairCode)
+			}
+		} else if device, alreadyPaired := h.accounts.Devices[id]; alreadyPaired {
+			if (device.Name == "" || device.Name == id) && deviceName != "" {
+				device.Name = deviceName
+				h.accounts.Devices[id] = device
+				_ = h.persistDeviceRenameLocked(device)
+			}
 		}
 		p.role, p.hostID = "host", id
 		h.hosts[id] = p

@@ -168,6 +168,7 @@ final class SessionViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        setNeedsStatusBarAppearanceUpdate()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
         setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
     }
@@ -676,6 +677,7 @@ final class SessionViewController: UIViewController {
         }
         gesture = nil
         wheelAcc = (0, 0)
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
     }
 
     private func onLongPress() {

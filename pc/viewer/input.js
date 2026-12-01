@@ -108,11 +108,16 @@ export class InputController {
   // ---------- gửi ----------
 
   sendMotion(buf) {
+    this.lastMotion = buf;
     if (this.motion && this.motion.readyState === 'open') this.motion.send(buf);
   }
 
   sendEvent(buf) {
-    if (this.events && this.events.readyState === 'open') this.events.send(buf);
+    if (!this.events || this.events.readyState !== 'open') return;
+    // Kênh motion không đảm bảo thứ tự/độ tin cậy: trước mỗi nút chuột, gửi lại vị trí mới nhất qua
+    // kênh tin cậy để click luôn rơi đúng chỗ (host bỏ qua nếu vị trí đó đã được áp dụng).
+    if (this.lastMotion && new Uint8Array(buf)[0] === P.T.MouseButton) this.events.send(this.lastMotion);
+    this.events.send(buf);
   }
 
   click(button) {
