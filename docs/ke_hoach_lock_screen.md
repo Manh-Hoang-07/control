@@ -71,12 +71,12 @@ Tại sao tách như vậy:
 
 **Tình trạng triển khai hiện tại:** bộ cài Windows đã chuyển sang per-machine và đăng ký
 `remotedesk-service.exe` chạy dưới LocalSystem. Service theo dõi phiên console đang hoạt
-động, khởi chạy `remotedesk-host.exe` ẩn bằng token của người dùng đang đăng nhập và tự
-khởi động lại tiến trình Host nếu nó thoát. Signaling và WebRTC hiện vẫn nằm trong Host;
-chưa có Manager, named pipe hay Agent chạy dưới SYSTEM. Dùng token người dùng giữ được
-identity DPAPI trong `%LOCALAPPDATA%\RemoteDesk` và cho phép Host truy cập desktop tương
-tác thông thường. Đây mới là nền tảng chạy nền, **không** xác nhận xem/điều khiển desktop
-Winlogon, UAC hoặc màn hình đăng nhập.
+động, khởi chạy `remotedesk-host.exe` ẩn **bằng SYSTEM** trong phiên đó và tự khởi động lại
+nếu nó thoát. Đây là bước đi rút gọn: signaling và WebRTC vẫn nằm trong Host, chưa có
+Manager, named pipe hay tách Service/Agent. Identity chuyển sang DPAPI phạm vi máy trong
+`%ProgramData%\RemoteDesk\secure`; hộp thoại file và clipboard chạy trong tiến trình phụ
+mang quyền người dùng. Điều khiển desktop Winlogon, UAC và màn hình đăng nhập **chưa được
+xác nhận trên máy thật**; `SendSAS` chưa làm.
 
 ## 4. Thay đổi so với hiện tại
 

@@ -20,6 +20,7 @@ struct Settings {
     std::string email;
     std::string token;         // lưu mã hóa bằng DPAPI
     std::string downloadDir;   // thư mục lưu file nhận về
+    int quality = 3;           // 1 (mượt) .. 5 (nét)
 };
 
 Settings loadSettings();

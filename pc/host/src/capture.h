@@ -146,6 +146,7 @@ private:
     HBITMAP bitmap_ = nullptr;
     HGDIOBJ previousBitmap_ = nullptr;
     void* pixels_ = nullptr;
+    std::vector<uint8_t> lastFrame_;  // ảnh đã gửi gần nhất, để bỏ qua khi màn hình đứng yên
     std::chrono::steady_clock::time_point nextFrame_{};
     std::chrono::steady_clock::time_point lastBitBltErrorLog_{};
     std::chrono::steady_clock::time_point lastDiagnosticReadback_{};
@@ -159,7 +160,10 @@ private:
     uint64_t totalSamplesOnDesktop_ = 0;
 };
 
-// Tạo bộ chụp: ưu tiên DXGI, WGC, rồi GDI BitBlt.
-std::unique_ptr<ScreenCapture> createCapture(int outputIndex);
+// Tạo bộ chụp: ưu tiên DXGI, WGC, rồi GDI BitBlt. secureDesktop: đang ở màn hình khóa/UAC,
+// nơi WGC không chụp được.
+std::unique_ptr<ScreenCapture> createCapture(int outputIndex, bool secureDesktop);
+// Không dùng WGC nữa trong tiến trình này (phiên WGC mở được nhưng không trả về frame nào).
+void disableWgc();
 
 }  // namespace rd

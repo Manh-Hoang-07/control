@@ -52,7 +52,7 @@ enum Ctl {
 
 enum Cmd {
     ID_FULLSCREEN = 201, ID_SEND_FILE, ID_GET_FILE, ID_CANCEL_FILE, ID_CLIP_SEND, ID_CLIP_GET, ID_CAPTURE_KEYS,
-    ID_DISCONNECT, ID_DOWNLOAD_DIR, ID_KEYFRAME,
+    ID_DISCONNECT, ID_DOWNLOAD_DIR, ID_KEYFRAME, ID_QUALITY,
 };
 
 enum class ApiKind { Login, Register, Devices, Rename, Remove, Pair, Logout };
@@ -159,6 +159,7 @@ struct SessionWindow {
     bool fullscreen = false;
     WINDOWPLACEMENT placement{};
     HMENU menu = nullptr;
+    HWND qualityWnd = nullptr;
     bool captureKeys = true;
     bool connected = false;
     bool ended = false;
@@ -328,12 +329,89 @@ HCURSOR makeCursor(int w, int h, int hx, int hy, const std::vector<uint8_t>& rgb
     return cur;
 }
 
+// ---------------------------------------------------------------- thanh kéo mượt / nét
+
+const wchar_t* qualityName(int level) {
+    static constexpr const wchar_t* kNames[] = {
+        L"Tiết kiệm nhất · 960p, 15 fps", L"Mượt · 1280p, 24 fps", L"Cân bằng · 1600p, 30 fps",
+        L"Nét · 1920p, 30 fps", L"Cao nhất · 1920p, 60 fps",
+    };
+    return kNames[std::clamp(level, 1, 5) - 1];
+}
+
+enum { IDC_QUALITY_LABEL = 301, IDC_QUALITY_BAR };
+
+LRESULT CALLBACK qualityProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_HSCROLL: {
+            const HWND bar = reinterpret_cast<HWND>(lp);
+            const int level = static_cast<int>(SendMessageW(bar, TBM_GETPOS, 0, 0));
+            SetDlgItemTextW(hwnd, IDC_QUALITY_LABEL, qualityName(level));
+            // Chỉ gửi khi thả tay: mỗi lần đổi mức Host phải khởi tạo lại bộ mã hóa.
+            if (LOWORD(wp) == TB_ENDTRACK && level != g.settings.quality) {
+                g.settings.quality = level;
+                saveSettings(g.settings);
+                if (gSession && gSession->session) gSession->session->setQuality(level);
+            }
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC:
+            return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_BTNFACE));
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void showQualityWindow(SessionWindow* sw) {
+    if (sw->qualityWnd && IsWindow(sw->qualityWnd)) {
+        SetForegroundWindow(sw->qualityWnd);
+        return;
+    }
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = qualityProc;
+        wc.hInstance = g.inst;
+        wc.lpszClassName = L"RemoteDeskQuality";
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+    const HWND owner = sw->hwnd;
+    RECT r{0, 0, S(owner, 360), S(owner, 92)};
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRectEx(&r, style, FALSE, 0);
+    RECT parent{};
+    GetWindowRect(owner, &parent);
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    sw->qualityWnd = CreateWindowExW(0, L"RemoteDeskQuality", L"Mượt / Nét", style | WS_VISIBLE,
+                                     (parent.left + parent.right - w) / 2, parent.top + S(owner, 80), w, h, owner,
+                                     nullptr, g.inst, nullptr);
+    if (!sw->qualityWnd) return;
+    auto child = [&](const wchar_t* cls, const wchar_t* text, DWORD extra, int x, int y, int cw, int ch, int id) {
+        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | extra, S(owner, x), S(owner, y), S(owner, cw),
+                                 S(owner, ch), sw->qualityWnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                 g.inst, nullptr);
+        SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g.font), TRUE);
+        return c;
+    };
+    child(L"STATIC", qualityName(g.settings.quality), SS_CENTER, 10, 10, 340, 22, IDC_QUALITY_LABEL);
+    child(L"STATIC", L"Mượt", SS_LEFT, 10, 50, 44, 22, 0);
+    child(L"STATIC", L"Nét", SS_RIGHT, 312, 50, 38, 22, 0);
+    HWND bar = child(TRACKBAR_CLASSW, L"", TBS_AUTOTICKS | WS_TABSTOP, 58, 42, 250, 36, IDC_QUALITY_BAR);
+    SendMessageW(bar, TBM_SETRANGE, TRUE, MAKELPARAM(1, 5));
+    SendMessageW(bar, TBM_SETPAGESIZE, 0, 1);
+    SendMessageW(bar, TBM_SETPOS, TRUE, g.settings.quality);
+    SetFocus(bar);
+}
+
 void buildSessionMenu(SessionWindow* sw) {
     HMENU bar = CreateMenu();
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_FULLSCREEN, L"Toàn màn hình\tCtrl+Alt+Enter");
     AppendMenuW(m, MF_STRING | MF_CHECKED, ID_CAPTURE_KEYS, L"Gửi phím hệ thống (Win, Alt+Tab)\tCtrl+Alt+F12");
     AppendMenuW(m, MF_STRING, ID_KEYFRAME, L"Làm tươi hình ảnh");
+    AppendMenuW(m, MF_STRING, ID_QUALITY, L"Mượt / Nét…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_DISCONNECT, L"Ngắt kết nối");
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m), L"Phiên");
@@ -523,6 +601,7 @@ LRESULT CALLBACK sessionProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     showNotice(sw, sw->captureKeys ? "Đã bật gửi phím hệ thống" : "Đã tắt gửi phím hệ thống");
                     break;
                 case ID_KEYFRAME: if (sw->session) sw->session->requestKeyframe(); break;
+                case ID_QUALITY: showQualityWindow(sw); break;
                 case ID_DISCONNECT: PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
                 case ID_SEND_FILE: sendFilesDialog(sw); break;
                 case ID_GET_FILE:
@@ -760,6 +839,7 @@ void openSession(const Device& dev) {
     if (!gHook) log("Không cài được hook bàn phím (%lu)", GetLastError());
     SetTimer(hwnd, 1, 250, nullptr);
     updateTitle(sw);
+    sw->session->setQuality(g.settings.quality);
     sw->session->start(g.settings.server, g.settings.token, dev.id);
 }
 
@@ -1116,7 +1196,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     MFStartup(MF_VERSION, MFSTARTUP_FULL);
     timeBeginPeriod(1);
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&icc);
 
     g.settings = loadSettings();

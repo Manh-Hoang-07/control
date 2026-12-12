@@ -29,6 +29,8 @@ add_executable(remotedesk-host
   src/input.cpp
   src/session.cpp
   src/link_gui.cpp
+  src/system_context.cpp
+  src/user_ui.cpp
   src/service.cpp
 )
 

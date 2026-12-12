@@ -96,40 +96,31 @@ std::wstring quoteArgument(const std::wstring& argument) {
 bool launchAgent(DWORD sessionId, const std::wstring& server, const std::wstring& pairCode,
                  PROCESS_INFORMATION& processInfo, DWORD& failureCode) {
     HANDLE serviceToken = nullptr;
-    HANDLE sessionToken = nullptr;
     HANDLE primaryToken = nullptr;
     LPVOID environment = nullptr;
 
+    // Host chạy bằng SYSTEM trong phiên console: chỉ quyền này mới chụp và gõ được trên desktop
+    // Winlogon (màn hình khóa, đăng nhập, UAC), kể cả khi chưa ai đăng nhập.
     failureCode = ERROR_SUCCESS;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &serviceToken)) {
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &serviceToken)) {
         failureCode = GetLastError();
         return false;
     }
 
-    const bool privilegesEnabled =
-        enablePrivilege(serviceToken, SE_TCB_NAME) &&
-        enablePrivilege(serviceToken, SE_ASSIGNPRIMARYTOKEN_NAME) &&
-        enablePrivilege(serviceToken, SE_INCREASE_QUOTA_NAME);
-    if (!privilegesEnabled) failureCode = GetLastError();
-    CloseHandle(serviceToken);
-    if (!privilegesEnabled) return false;
-    if (!WTSQueryUserToken(sessionId, &sessionToken)) {
-        failureCode = GetLastError();
-        return false;
+    bool tokenReady = enablePrivilege(serviceToken, SE_TCB_NAME) &&
+                      enablePrivilege(serviceToken, SE_ASSIGNPRIMARYTOKEN_NAME) &&
+                      enablePrivilege(serviceToken, SE_INCREASE_QUOTA_NAME) &&
+                      DuplicateTokenEx(serviceToken, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation,
+                                       TokenPrimary, &primaryToken);
+    if (tokenReady) {
+        DWORD targetSession = sessionId;
+        tokenReady = SetTokenInformation(primaryToken, TokenSessionId, &targetSession, sizeof(targetSession));
     }
-    if (!DuplicateTokenEx(sessionToken, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation,
-                          TokenPrimary, &primaryToken)) {
-        failureCode = GetLastError();
-        if (sessionToken) CloseHandle(sessionToken);
+    if (!tokenReady) failureCode = GetLastError();
+    CloseHandle(serviceToken);
+    if (!tokenReady) {
         if (primaryToken) CloseHandle(primaryToken);
         return false;
-    }
-    CloseHandle(sessionToken);
-
-    DWORD uiAccess = 1;
-    if (!SetTokenInformation(primaryToken, TokenUIAccess, &uiAccess, sizeof(uiAccess))) {
-        logService(L"Warning: could not set TokenUIAccess for Host agent (error " +
-                   std::to_wstring(GetLastError()) + L").");
     }
 
     if (!CreateEnvironmentBlock(&environment, primaryToken, FALSE)) {

@@ -333,3 +333,20 @@ button {
   font-size: 16px;
   caret-color: transparent;
 }
+
+#quality {
+  position: absolute;
+  left: 50%;
+  top: calc(56px + env(safe-area-inset-top));
+  transform: translateX(-50%);
+  z-index: 3;
+  width: min(360px, calc(100% - 24px));
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(15, 18, 26, 0.94);
+  color: var(--text);
+  text-align: center;
+}
+#quality .quality-row { display: flex; align-items: center; gap: 10px; }
+#quality input { flex: 1; min-width: 0; }

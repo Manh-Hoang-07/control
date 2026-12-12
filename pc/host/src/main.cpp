@@ -5,7 +5,6 @@
 // Mọi thay đổi trạng thái chạy trên một thread duy nhất (hàng đợi task) để tránh tranh chấp.
 
 #include <windows.h>
-#include <commdlg.h>
 #include <mfapi.h>
 #include <timeapi.h>
 
@@ -39,6 +38,8 @@
 #include "log.h"
 #include "pipeline.h"
 #include "session.h"
+#include "system_context.h"
+#include "user_ui.h"
 #include "service.h"
 
 namespace rd {
@@ -51,7 +52,6 @@ namespace {
 constexpr uint64_t kMaxTransferBytes = 64ull * 1024 * 1024 * 1024;  // 64 GiB; client native ghi thẳng ra đĩa
 constexpr size_t kTransferChunkBytes = 32 * 1024;
 constexpr size_t kTransferHeaderBytes = 36;
-constexpr size_t kMaxClipboardBytes = 64 * 1024;
 constexpr size_t kBufferedSendLimit = 512 * 1024;
 constexpr auto kLinkTimeout = std::chrono::seconds(25);
 
@@ -88,24 +88,6 @@ std::string newTransferId() {
         id.push_back(digits[value & 0x0f]);
     }
     return id;
-}
-
-std::optional<std::filesystem::path> chooseFile(bool save, const std::wstring& suggestedName = {}) {
-    std::vector<wchar_t> filename(32768);
-    if (!suggestedName.empty()) {
-        wcsncpy_s(filename.data(), filename.size(), suggestedName.c_str(), _TRUNCATE);
-    }
-    static constexpr wchar_t filter[] = L"Tất cả tệp\0*.*\0\0";
-    OPENFILENAMEW dialog{};
-    dialog.lStructSize = sizeof(dialog);
-    dialog.lpstrFilter = filter;
-    dialog.lpstrFile = filename.data();
-    dialog.nMaxFile = static_cast<DWORD>(filename.size());
-    dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
-                   (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-    const BOOL chosen = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
-    if (!chosen) return std::nullopt;
-    return std::filesystem::path(filename.data());
 }
 
 std::wstring safeFileName(const std::string& utf8) {
@@ -150,61 +132,6 @@ std::string readConsoleLine(bool hideInput) {
         line.pop_back();
     }
     return line;
-}
-
-bool setClipboardText(const std::string& utf8) {
-    if (utf8.size() > kMaxClipboardBytes) return false;
-    const std::wstring text = toWide(utf8);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
-    if (!memory) return false;
-    auto* buffer = static_cast<wchar_t*>(GlobalLock(memory));
-    if (!buffer) {
-        GlobalFree(memory);
-        return false;
-    }
-    std::memcpy(buffer, text.data(), text.size() * sizeof(wchar_t));
-    buffer[text.size()] = L'\0';
-    GlobalUnlock(memory);
-    if (!OpenClipboard(nullptr)) {
-        GlobalFree(memory);
-        return false;
-    }
-    const bool emptied = EmptyClipboard() != FALSE;
-    const bool stored = emptied && SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
-    CloseClipboard();
-    if (!stored) GlobalFree(memory);
-    return stored;
-}
-
-std::optional<std::string> getClipboardText() {
-    if (!OpenClipboard(nullptr)) return std::nullopt;
-    HANDLE data = GetClipboardData(CF_UNICODETEXT);
-    if (!data) {
-        CloseClipboard();
-        return std::string{};
-    }
-    const auto* text = static_cast<const wchar_t*>(GlobalLock(data));
-    if (!text) {
-        CloseClipboard();
-        return std::nullopt;
-    }
-    const SIZE_T capacity = GlobalSize(data) / sizeof(wchar_t);
-    size_t length = 0;
-    while (length < capacity && text[length] != L'\0') ++length;
-    std::optional<std::string> result;
-    if (length < capacity) {
-        const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(length), nullptr, 0, nullptr, nullptr);
-        if (bytes >= 0 && static_cast<size_t>(bytes) <= kMaxClipboardBytes) {
-            std::string utf8(static_cast<size_t>(bytes), '\0');
-            if (bytes == 0 || WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(length), utf8.data(), bytes,
-                                                  nullptr, nullptr) == bytes) {
-                result = std::move(utf8);
-            }
-        }
-    }
-    GlobalUnlock(data);
-    CloseClipboard();
-    return result;
 }
 
 }  // namespace
@@ -501,18 +428,41 @@ void Host::handleTransferText(const std::string& sid, const std::string& text) {
         if (session_) session_->sendFileText(response);
     };
 
+    // Màn hình khóa / chưa đăng nhập: không có ai để xác nhận, không mở file hay clipboard.
+    if (runningAsSystem()) {
+        const bool locked = onSecureDesktop() || !UserImpersonation().ok();
+        if (locked && type == "request-file") {
+            send({{"t", "file-error"}, {"reason", "locked"}});
+            return;
+        }
+        if (locked && type == "upload-offer") {
+            send({{"t", "file-reject"}, {"id", id}, {"reason", "locked"}});
+            return;
+        }
+        if (locked && (type == "clipboard-request" || type == "clipboard-set")) {
+            send({{"t", "clipboard-denied"}});
+            return;
+        }
+    }
+
     if (type == "request-file") {
         if (transferMode_ != TransferMode::None || transferWorkerRunning_) {
             send({{"t", "file-error"}, {"reason", "busy"}});
             return;
         }
-        const auto path = chooseFile(false);
+        const auto path = pickFile(false);
         if (!path) {
             send({{"t", "file-error"}, {"reason", "cancelled"}});
             return;
         }
         std::error_code ec;
-        const uint64_t size = std::filesystem::file_size(*path, ec);
+        uint64_t size = 0;
+        {
+            // Mọi thao tác trên đường dẫn người dùng chọn đều chạy bằng quyền của họ.
+            UserImpersonation user;
+            size = user.ok() ? std::filesystem::file_size(*path, ec) : 0;
+            if (!user.ok()) ec = std::make_error_code(std::errc::permission_denied);
+        }
         if (ec || size > kMaxTransferBytes) {
             send({{"t", "file-error"}, {"reason", "too-large"}});
             return;
@@ -560,17 +510,19 @@ void Host::handleTransferText(const std::string& sid, const std::string& text) {
         std::wstring prompt = L"Người điều khiển " + toWide(sessionPeerIp_) + L" muốn gửi file:\n\n" + displayName +
                               L"\nDung lượng: " + std::to_wstring(size / (1024 * 1024)) +
                               L" MiB\n\nCho phép chọn nơi lưu file này?";
-        if (MessageBoxW(nullptr, prompt.c_str(), L"RemoteDesk - Nhận file",
-                        MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) != IDYES) {
+        if (!confirmDialog(L"RemoteDesk - Nhận file", prompt)) {
             send({{"t", "file-reject"}, {"id", id}, {"reason", "declined"}});
             return;
         }
-        const auto path = chooseFile(true, displayName);
+        const auto path = pickFile(true, displayName);
         if (!path) {
             send({{"t", "file-reject"}, {"id", id}, {"reason", "cancelled"}});
             return;
         }
-        incomingFile_.open(*path, std::ios::binary | std::ios::trunc);
+        {
+            UserImpersonation user;
+            if (user.ok()) incomingFile_.open(*path, std::ios::binary | std::ios::trunc);
+        }
         if (!incomingFile_) {
             send({{"t", "file-reject"}, {"id", id}, {"reason", "cannot-open"}});
             return;
@@ -620,12 +572,12 @@ void Host::handleTransferText(const std::string& sid, const std::string& text) {
         log("Truyền file {} đã dừng", transferName_);
         resetTransfer(true);
     } else if (type == "clipboard-request") {
-        if (MessageBoxW(nullptr, L"Người điều khiển muốn đọc nội dung văn bản trong clipboard của máy này. Cho phép?",
-                        L"RemoteDesk - Clipboard", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) != IDYES) {
+        if (!confirmDialog(L"RemoteDesk - Clipboard",
+                           L"Người điều khiển muốn đọc nội dung văn bản trong clipboard của máy này. Cho phép?")) {
             send({{"t", "clipboard-denied"}});
             return;
         }
-        const auto clipboard = getClipboardText();
+        const auto clipboard = readClipboard();
         if (!clipboard) {
             send({{"t", "clipboard-error"}, {"reason", "unavailable-or-too-large"}});
         } else {
@@ -642,12 +594,11 @@ void Host::handleTransferText(const std::string& sid, const std::string& text) {
             return;
         }
         const std::wstring prompt = L"Người điều khiển muốn thay nội dung clipboard của máy này bằng văn bản đã gửi. Cho phép?";
-        if (MessageBoxW(nullptr, prompt.c_str(), L"RemoteDesk - Clipboard",
-                        MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) != IDYES) {
+        if (!confirmDialog(L"RemoteDesk - Clipboard", prompt)) {
             send({{"t", "clipboard-result"}, {"ok", false}});
             return;
         }
-        send({{"t", "clipboard-result"}, {"ok", setClipboardText(clipboard)}});
+        send({{"t", "clipboard-result"}, {"ok", writeClipboard(clipboard)}});
     }
 }
 
@@ -704,7 +655,11 @@ void Host::startOutgoingFile() {
                 session->sendFileText({{"t", "file-error"}, {"id", id}, {"reason", "read-failed"}});
             }
         };
-        std::ifstream file(path, std::ios::binary);
+        std::ifstream file;
+        {
+            UserImpersonation user;
+            if (user.ok()) file.open(path, std::ios::binary);
+        }
         if (!file) {
             reportFailure();
         } else {
@@ -775,7 +730,8 @@ void Host::resetTransfer(bool removePartialFile) {
     if (incomingFile_.is_open()) incomingFile_.close();
     if (removePartialFile && transferMode_ == TransferMode::Receiving && !transferPath_.empty()) {
         std::error_code ec;
-        std::filesystem::remove(transferPath_, ec);
+        UserImpersonation user;
+        if (user.ok()) std::filesystem::remove(transferPath_, ec);
     }
     transferMode_ = TransferMode::None;
     transferSession_.clear();
@@ -835,6 +791,13 @@ void Host::startSession(const std::string& sid, const std::string& ip, std::vect
         post([this, sid, data = std::move(data)] { handleTransferData(sid, data); });
     };
     cb.onKeyframeRequest = [this] { pipeline_.requestKeyframe(); };
+    cb.onQuality = [this, sid](int level) {
+        post([this, sid, level] {
+            if (!session_ || session_->id() != sid) return;
+            log("Người điều khiển chọn mức chất lượng {}", level);
+            pipeline_.update(qualityParams({cfg_.output, cfg_.fps, cfg_.bitrateKbps, cfg_.maxWidth}, level));
+        });
+    };
     cb.onState = [this, sid, ip](bool connected) {
         post([this, sid, ip, connected] {
             if (!session_ || session_->id() != sid) return;
@@ -866,7 +829,8 @@ void Host::startSession(const std::string& sid, const std::string& ip, std::vect
         input_.setTarget(rect);
         if (auto s = weak.lock()) s->setDisplay(w, h);
     };
-    pipeline_.start({cfg_.output, cfg_.fps, cfg_.bitrateKbps, cfg_.maxWidth}, std::move(pcb));
+    pipeline_.start(qualityParams({cfg_.output, cfg_.fps, cfg_.bitrateKbps, cfg_.maxWidth}, kDefaultQuality),
+                    std::move(pcb));
 
     log(">>> Máy tính ĐANG ĐƯỢC ĐIỀU KHIỂN từ {} (Ctrl+C để dừng Host)", ip);
     SetConsoleTitleW(L"RemoteDesk Host - DANG BI DIEU KHIEN");
@@ -926,6 +890,12 @@ BOOL WINAPI onConsoleCtrl(DWORD) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    // Tiến trình phụ mở hộp thoại cho Host chạy SYSTEM; không đụng tới console, log hay identity.
+    if (argc == 3 && std::wstring(argv[1]) == L"--ui-helper") {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        return rd::runUiHelper(argv[2]);
+    }
+
     SetConsoleOutputCP(CP_UTF8);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     SetConsoleTitleW(L"RemoteDesk Host");
@@ -1026,19 +996,29 @@ int wmain(int argc, wchar_t** argv) {
             return 1;
         }
     }
-    std::string identityError;
-    if (!rd::loadOrCreateHostIdentity(cfg.id, cfg.registrationKey, identityError)) {
-        std::fprintf(stderr, "Khong the tao/doc identity Host: %s\n", identityError.c_str());
-        return 1;
-    }
-    if (cfg.password.empty()) cfg.password = rd::randomPassword();
-    {
+    // Mở log trước khi đọc identity để lỗi lúc khởi động (ví dụ đang đợi đăng nhập) được ghi lại.
+    if (rd::runningAsSystem()) {
+        const auto directory = rd::machineDataDir();
+        std::error_code ec;
+        std::filesystem::create_directories(directory, ec);
+        const auto path = directory / L"host.log";
+        std::filesystem::remove(path, ec);  // không ghi đè qua liên kết do ai đó đặt sẵn
+        rd::logFile() = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
+        // Người dùng tại máy đọc được log để hỗ trợ, không sửa được.
+        rd::protectPath(path, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;IU)");
+    } else {
         wchar_t buf[MAX_PATH] = {};
         if (GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH)) {
             std::wstring path = std::wstring(buf) + L"\\RemoteDesk\\host.log";
             rd::logFile() = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
         }
     }
+    std::string identityError;
+    if (!rd::loadOrCreateHostIdentity(cfg.id, cfg.registrationKey, identityError)) {
+        rd::log("Khong the tao/doc identity Host: {}", identityError);
+        return 1;
+    }
+    if (cfg.password.empty()) cfg.password = rd::randomPassword();
 
     timeBeginPeriod(1);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);

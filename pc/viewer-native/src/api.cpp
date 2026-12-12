@@ -185,12 +185,16 @@ Settings loadSettings() {
     s.email = j.value("email", "");
     s.token = unprotect(j.value("token", ""));
     s.downloadDir = j.value("downloadDir", "");
+    if (j.contains("quality") && j["quality"].is_number_integer()) {
+        const int q = j["quality"].get<int>();
+        if (q >= 1 && q <= 5) s.quality = q;
+    }
     return s;
 }
 
 void saveSettings(const Settings& s) {
     nlohmann::json j{{"server", s.server}, {"email", s.email}, {"token", protect(s.token)},
-                     {"downloadDir", s.downloadDir}};
+                     {"downloadDir", s.downloadDir}, {"quality", s.quality}};
     std::ofstream f(dataDir() / L"viewer.json", std::ios::trunc);
     if (f) f << j.dump(2);
 }

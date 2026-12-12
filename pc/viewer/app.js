@@ -451,7 +451,10 @@ function setupChannel(ch) {
   channels[ch.label] = ch;
   ch.onopen = () => {
     if (channels.motion && channels.events) input.attach(channels);
-    if (ch.label === 'control') startPing();
+    if (ch.label === 'control') {
+      sendControl({ t: 'quality', level: Number(qualitySlider.value) });
+      startPing();
+    }
   };
   ch.onmessage = (e) => ch.label === 'files' ? onTransferMessage(e.data) : onChannelMessage(e.data);
 }
@@ -743,6 +746,7 @@ function cleanup() {
   resetTransfer();
   input.detach();
   input.resetZoom();
+  $('#quality').hidden = true;
   clearInterval(statsTimer);
   clearInterval(pingTimer);
   if (ws) {
@@ -835,6 +839,25 @@ $('#btn-mode').addEventListener('click', () => {
   input.setMode(input.mode === 'touchpad' ? 'direct' : 'touchpad');
   updateModeButton();
 });
+
+// Mức chất lượng 1 (mượt, ít băng thông) .. 5 (nét). Bảng thông số thật nằm ở Host.
+const QUALITY_NAMES = ['Tiết kiệm nhất · 960p, 15 fps', 'Mượt · 1280p, 24 fps', 'Cân bằng · 1600p, 30 fps',
+  'Nét · 1920p, 30 fps', 'Cao nhất · 1920p, 60 fps'];
+const qualitySlider = $('#quality-slider');
+
+function showQuality() {
+  $('#quality-label').textContent = QUALITY_NAMES[qualitySlider.value - 1];
+}
+
+qualitySlider.value = ['1', '2', '3', '4', '5'].includes(load('rd.quality')) ? load('rd.quality') : '3';
+showQuality();
+qualitySlider.addEventListener('input', showQuality);
+qualitySlider.addEventListener('change', () => {
+  save('rd.quality', qualitySlider.value);
+  sendControl({ t: 'quality', level: Number(qualitySlider.value) });
+  qualitySlider.blur(); // trả phím mũi tên lại cho máy đang điều khiển
+});
+$('#btn-quality').addEventListener('click', () => { $('#quality').hidden = !$('#quality').hidden; });
 
 $('#btn-stats').addEventListener('click', () => { ui.stats.hidden = !ui.stats.hidden; });
 $('#btn-zoom').addEventListener('click', () => input.resetZoom());

@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <windows.h>
+#include <shlobj.h>
 #include <wincrypt.h>
 
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "log.h"
+#include "system_context.h"
 
 namespace rd {
 
@@ -79,13 +81,38 @@ std::string createHostKey() {
     return key;
 }
 
+constexpr wchar_t kIdentityFile[] = L"host_identity.dat";
+// Kho chung của máy: chỉ SYSTEM và Administrators. Bắt buộc vì DPAPI phạm vi máy cho phép mọi
+// tài khoản trên máy giải mã nếu đọc được file.
+constexpr wchar_t kSecureSddl[] = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+// Service chạy Host bằng SYSTEM, cửa sổ liên kết chạy bằng Administrator: cả hai dùng kho của máy.
+// Host chạy tay không nâng quyền vẫn dùng kho theo người dùng như trước.
+bool useMachineStore() {
+    static const bool elevated = [] {
+        HANDLE token = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+        TOKEN_ELEVATION elevation{};
+        DWORD size = 0;
+        const bool ok = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) &&
+                        elevation.TokenIsElevated != 0;
+        CloseHandle(token);
+        return ok;
+    }();
+    return elevated;
+}
+
+std::filesystem::path identityDir() {
+    return useMachineStore() ? machineDataDir() / L"secure" : dataDir();
+}
+
 bool protectIdentity(const std::string& plaintext, std::vector<unsigned char>& encrypted) {
     DATA_BLOB input{};
     input.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(plaintext.data()));
     input.cbData = static_cast<DWORD>(plaintext.size());
     DATA_BLOB output{};
-    if (!CryptProtectData(&input, L"RemoteDesk Host identity", nullptr, nullptr, nullptr,
-                          CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+    const DWORD flags = CRYPTPROTECT_UI_FORBIDDEN | (useMachineStore() ? CRYPTPROTECT_LOCAL_MACHINE : 0);
+    if (!CryptProtectData(&input, L"RemoteDesk Host identity", nullptr, nullptr, nullptr, flags, &output)) {
         return false;
     }
     encrypted.assign(output.pbData, output.pbData + output.cbData);
@@ -113,11 +140,15 @@ bool writeHostIdentity(const std::string& id, const std::string& key, std::strin
         return false;
     }
 
-    const auto dir = dataDir();
+    const auto dir = identityDir();
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) {
         error = "Cannot create the RemoteDesk data directory.";
+        return false;
+    }
+    if (useMachineStore() && !protectPath(dir, kSecureSddl)) {
+        error = "Cannot restrict access to the RemoteDesk identity directory.";
         return false;
     }
     std::vector<unsigned char> encrypted;
@@ -125,7 +156,7 @@ bool writeHostIdentity(const std::string& id, const std::string& key, std::strin
         error = "Windows could not protect the Host identity with DPAPI.";
         return false;
     }
-    const auto identityFile = dir / L"host_identity.dat";
+    const auto identityFile = dir / kIdentityFile;
     const auto tempFile = identityFile.wstring() + L".tmp." + std::to_wstring(GetCurrentProcessId());
     std::ofstream out(tempFile, std::ios::binary | std::ios::trunc);
     if (!out) {
@@ -147,6 +178,89 @@ bool writeHostIdentity(const std::string& id, const std::string& key, std::strin
         return false;
     }
     return true;
+}
+
+bool readIdentity(const std::filesystem::path& identityFile, std::string& id, std::string& key, std::string& error) {
+    std::ifstream in(identityFile, std::ios::binary);
+    if (!in) {
+        error = "Cannot read the stored Host identity.";
+        return false;
+    }
+    std::vector<unsigned char> encrypted((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string plaintext;
+    if (!unprotectIdentity(encrypted, plaintext)) {
+        error = "Cannot decrypt the stored Host identity with this Windows account.";
+        return false;
+    }
+    const auto separator = plaintext.find('\n');
+    const auto end = plaintext.find('\n', separator == std::string::npos ? separator : separator + 1);
+    const std::string storedId = separator == std::string::npos ? "" : plaintext.substr(0, separator);
+    const std::string storedKey = separator == std::string::npos || end == std::string::npos
+                                      ? ""
+                                      : plaintext.substr(separator + 1, end - separator - 1);
+    if ((!storedId.empty() && !validHostId(storedId)) || !validHostKey(storedKey)) {
+        error = "The stored Host identity is invalid.";
+        return false;
+    }
+    id = storedId;
+    key = storedKey;
+    return true;
+}
+
+// Có identity cũ của người dùng nào đó trên máy không (chỉ kiểm tra file tồn tại).
+bool anyLegacyIdentity() {
+    PWSTR path = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_UserProfiles, KF_FLAG_DEFAULT, nullptr, &path)) || !path) return false;
+    const std::filesystem::path profiles(path);
+    CoTaskMemFree(path);
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(profiles, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code exists;
+        if (std::filesystem::exists(it->path() / L"AppData" / L"Local" / L"RemoteDesk" / kIdentityFile, exists)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Đọc identity kiểu cũ (theo người dùng). found = false và trả về true: không có, được phép tạo mới.
+bool readLegacyIdentity(bool& found, std::string& id, std::string& key, std::string& error) {
+    found = false;
+    std::error_code ec;
+    if (!runningAsSystem()) {
+        const auto file = dataDir() / kIdentityFile;
+        if (!std::filesystem::exists(file, ec)) return true;
+        found = true;
+        return readIdentity(file, id, key, error);
+    }
+
+    HANDLE token = consoleUserToken();
+    if (!token) {
+        // Chưa ai đăng nhập: không giải mã được identity cũ, đợi thay vì tạo ID mới làm mất liên kết.
+        if (!anyLegacyIdentity()) return true;
+        error = "Waiting for a Windows sign-in to migrate the existing Host identity.";
+        return false;
+    }
+    PWSTR localAppData = nullptr;
+    const bool haveFolder =
+        SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, token, &localAppData)) && localAppData;
+    CloseHandle(token);
+    if (!haveFolder) {
+        error = "Cannot locate the signed-in user's data folder.";
+        return false;
+    }
+    const auto file = std::filesystem::path(localAppData) / L"RemoteDesk" / kIdentityFile;
+    CoTaskMemFree(localAppData);
+
+    // DPAPI theo người dùng chỉ giải mã được khi đang mang quyền của chính người đó.
+    UserImpersonation user;
+    if (!user.ok()) {
+        error = "Cannot act as the signed-in user to migrate the Host identity.";
+        return false;
+    }
+    if (!std::filesystem::exists(file, ec)) return true;
+    found = true;
+    return readIdentity(file, id, key, error);
 }
 
 }  // namespace
@@ -197,45 +311,26 @@ bool parseArgs(int argc, wchar_t** argv, Config& cfg) {
 }
 
 bool loadOrCreateHostIdentity(std::string& id, std::string& key, std::string& error) {
-    const auto dir = dataDir();
-    const auto identityFile = dir / L"host_identity.dat";
+    const auto identityFile = identityDir() / kIdentityFile;
     std::error_code ec;
     const bool identityExists = std::filesystem::exists(identityFile, ec);
     if (ec) {
         error = "Cannot inspect the stored Host identity.";
         return false;
     }
-    if (identityExists) {
-        std::ifstream in(identityFile, std::ios::binary);
-        if (!in) {
-            error = "Cannot read the stored Host identity.";
-            return false;
-        }
-        std::vector<unsigned char> encrypted((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        std::string plaintext;
-        if (!unprotectIdentity(encrypted, plaintext)) {
-            error = "Cannot decrypt the stored Host identity with this Windows account.";
-            return false;
-        }
-        const auto separator = plaintext.find('\n');
-        const auto end = plaintext.find('\n', separator == std::string::npos ? separator : separator + 1);
-        const std::string storedId = separator == std::string::npos ? "" : plaintext.substr(0, separator);
-        const std::string storedKey = separator == std::string::npos || end == std::string::npos
-                                          ? ""
-                                          : plaintext.substr(separator + 1, end - separator - 1);
-        if ((!storedId.empty() && !validHostId(storedId)) || !validHostKey(storedKey)) {
-            error = "The stored Host identity is invalid.";
-            return false;
-        }
-        id = storedId;
-        key = storedKey;
-        return true;
+    if (identityExists) return readIdentity(identityFile, id, key, error);
+
+    if (useMachineStore()) {
+        // Lần đầu sau khi nâng cấp: chuyển identity cũ sang kho của máy để giữ nguyên ID.
+        bool found = false;
+        if (!readLegacyIdentity(found, id, key, error)) return false;
+        if (found) return writeHostIdentity(id, key, error);
     }
 
     id.clear();
     key = createHostKey();
     if (!writeHostIdentity(id, key, error)) return false;
-    std::filesystem::remove(dir / L"host_id.txt", ec);
+    if (!useMachineStore()) std::filesystem::remove(dataDir() / L"host_id.txt", ec);
     return true;
 }
 

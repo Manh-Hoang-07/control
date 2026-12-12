@@ -1,10 +1,13 @@
 #include "pipeline.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <vector>
 
 #include "converter.h"
 #include "log.h"
+#include "system_context.h"
 
 namespace rd {
 
@@ -35,6 +38,33 @@ void outputSize(int inW, int inH, int maxWidth, int& outW, int& outH) {
 
 }  // namespace
 
+PipelineParams qualityParams(const PipelineParams& limit, int level) {
+    struct Level {
+        int maxWidth, fps, bitrateKbps;
+    };
+    static constexpr Level kLevels[] = {
+        {960, 15, 500}, {1280, 24, 1200}, {1600, 30, 3000}, {1920, 30, 6000},
+    };
+    PipelineParams p = limit;
+    if (level >= 5) return p;
+    const Level& l = kLevels[std::max(level, 1) - 1];
+    // Tham số dòng lệnh là trần: mức chất lượng không bao giờ vượt qua.
+    p.maxWidth = limit.maxWidth > 0 ? std::min(limit.maxWidth, l.maxWidth) : l.maxWidth;
+    p.fps = std::min(limit.fps, l.fps);
+    p.bitrateKbps = std::min(limit.bitrateKbps, l.bitrateKbps);
+    return p;
+}
+
+void Pipeline::update(const PipelineParams& params) {
+    {
+        std::lock_guard lock(mutex_);
+        if (params == pending_) return;
+        pending_ = params;
+        changed_ = true;
+    }
+    wake();
+}
+
 Pipeline::~Pipeline() {
     stop();
 }
@@ -42,6 +72,9 @@ Pipeline::~Pipeline() {
 void Pipeline::start(const PipelineParams& params, PipelineCallbacks callbacks) {
     stop();
     params_ = params;
+    pending_ = params;
+    changed_ = false;
+    clockBase_ = Clock::now();
     cb_ = std::move(callbacks);
     stop_ = false;
     keyframeRequested_ = true;
@@ -63,9 +96,16 @@ void Pipeline::wake() {
 }
 
 void Pipeline::supervisor() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     while (!stop_) {
-        if (!runEpoch() && !stop_) {
+        // Mỗi epoch chạy trên thread mới: SetThreadDesktop thất bại với thread đã từng tạo cửa sổ
+        // (D3D/COM có thể tạo cửa sổ ẩn).
+        bool ok = false;
+        std::thread epoch([this, &ok] {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            ok = runEpoch();
+        });
+        epoch.join();
+        if (!ok && !stop_) {
             // Lỗi khởi tạo (ví dụ đang ở màn hình UAC/khóa): thử lại sau.
             std::unique_lock lock(mutex_);
             cv_.wait_for(lock, std::chrono::milliseconds(500), [this] { return stop_.load(); });
@@ -76,7 +116,15 @@ void Pipeline::supervisor() {
 // Một "epoch" = một lần khởi tạo capture + encoder. Khi màn hình đổi độ phân giải,
 // đổi desktop (UAC, khóa máy) hoặc driver reset, epoch kết thúc và được tạo lại.
 bool Pipeline::runEpoch() {
-    auto capturePtr = createCapture(params_.output);
+    {
+        std::lock_guard lock(mutex_);
+        params_ = pending_;
+        changed_ = false;
+    }
+    // DXGI/GDI chỉ chụp được desktop mà thread đang gắn vào.
+    ThreadInputDesktop desktop;
+    const bool secureDesktop = runningAsSystem() && _wcsicmp(desktop.name().c_str(), L"Default") != 0;
+    auto capturePtr = createCapture(params_.output, secureDesktop);
     if (!capturePtr) return false;
     ScreenCapture& capture = *capturePtr;
 
@@ -118,14 +166,16 @@ bool Pipeline::runEpoch() {
     std::thread captureThread([&] { captureLoop(capture); });
 
     std::vector<PoolEntry> pool;
-    const auto epochStart = Clock::now();
     const auto minGap = std::chrono::microseconds(800'000 / params_.fps);  // không mã hóa nhanh hơn fps
     auto lastSubmit = Clock::now() - kRefreshInterval;
     int framesOut = 0;
     uint64_t poolFullCount = 0;
     auto statsStart = Clock::now();
 
+    bool poolBlocked = false;  // encoder đang giữ hết texture
+
     auto onOutput = [&](EncodedFrame&& frame) {
+        poolBlocked = false;
         for (auto& e : pool) {
             if (e.busy && e.timestamp <= frame.timestamp) e.busy = false;
         }
@@ -139,11 +189,19 @@ bool Pipeline::runEpoch() {
         bool newFrame = false;
         {
             std::unique_lock lock(mutex_);
-            cv_.wait_for(lock, std::chrono::milliseconds(50), [&] {
-                return stop_ || lost_ || encoderWoke_ || (hasNewFrame_ && encoder.pendingInputRequests() > 0);
+            // Frame mới chỉ đánh thức khi gửi được ngay. Nếu chưa đủ giãn cách fps hoặc hết texture thì
+            // ngủ tới hạn / tới khi encoder trả output, tránh quay vòng rỗng ăn CPU.
+            const auto waitFrom = Clock::now();
+            const Clock::time_point earliest = lastSubmit + minGap;
+            const bool tooEarly = waitFrom < earliest;
+            Clock::time_point deadline = waitFrom + std::chrono::milliseconds(50);
+            if (tooEarly && earliest < deadline) deadline = earliest;
+            cv_.wait_until(lock, deadline, [&] {
+                return stop_ || lost_ || changed_ || encoderWoke_ ||
+                       (!tooEarly && !poolBlocked && hasNewFrame_ && encoder.pendingInputRequests() > 0);
             });
             encoderWoke_ = false;
-            if (lost_) break;
+            if (lost_ || changed_) break;
         }
 
         if (!encoder.processEvents(onOutput)) {
@@ -179,10 +237,11 @@ bool Pipeline::runEpoch() {
         }
         if (!slot) {
             ++poolFullCount;
+            poolBlocked = true;
             continue;  // encoder đang giữ hết texture: đợi output
         }
 
-        const int64_t ts = std::chrono::duration_cast<std::chrono::nanoseconds>(now - epochStart).count() / 100;
+        const int64_t ts = std::chrono::duration_cast<std::chrono::nanoseconds>(now - clockBase_).count() / 100;
         {
             // Giữ mutex để thread capture không ghi vào mailbox giữa lúc chuyển màu.
             std::lock_guard lock(mutex_);
@@ -223,10 +282,44 @@ bool Pipeline::runEpoch() {
 
 void Pipeline::captureLoop(ScreenCapture& capture) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    ThreadInputDesktop desktop;
+    const bool watchFirstFrame =
+        runningAsSystem() && std::strcmp(capture.backend(), "Windows Graphics Capture") == 0;
+    bool gotFrame = false;
+    const auto started = Clock::now();
+    auto lastDesktopCheck = started;
+
+    auto restart = [this] {
+        {
+            std::lock_guard lock(mutex_);
+            lost_ = true;
+        }
+        cv_.notify_all();
+    };
+
     while (!stop_) {
         {
             std::lock_guard lock(mutex_);
             if (lost_) return;
+        }
+
+        // Khóa máy, mở khóa, hộp thoại UAC: Windows đổi desktop mà WGC không báo gì (hình đứng),
+        // nên tự theo dõi và khởi tạo lại bộ chụp.
+        const auto now = Clock::now();
+        if (now - lastDesktopCheck >= std::chrono::milliseconds(200)) {
+            lastDesktopCheck = now;
+            const std::wstring current = inputDesktopName();
+            if (!current.empty() && current != desktop.name()) {
+                log("Đổi desktop, khởi tạo lại bộ chụp");
+                restart();
+                return;
+            }
+        }
+        if (watchFirstFrame && !gotFrame && now - started >= std::chrono::seconds(2)) {
+            log("Windows Graphics Capture không trả frame dưới SYSTEM, chuyển cách chụp");
+            disableWgc();
+            restart();
+            return;
         }
         const auto status = capture.next(100, [&](ID3D11Texture2D* frame) {
             // Ghi đè mailbox bằng frame mới nhất (sao chép trên GPU, rất nhanh).
@@ -236,14 +329,11 @@ void Pipeline::captureLoop(ScreenCapture& capture) {
         });
 
         if (status == ScreenCapture::Status::NewFrame) {
+            gotFrame = true;
             cv_.notify_all();
         } else if (status == ScreenCapture::Status::Lost || status == ScreenCapture::Status::Error) {
             log("Mất luồng chụp màn hình, khởi tạo lại");
-            {
-                std::lock_guard lock(mutex_);
-                lost_ = true;
-            }
-            cv_.notify_all();
+            restart();
             return;
         }
 

@@ -92,6 +92,7 @@ bỏ gói có `seq` cũ hơn gói đã xử lý (so sánh có xét tràn số 16
 | Host → Viewer | `{"t":"display","w":1920,"h":1080}` — kích thước màn hình thật |
 | Viewer → Host | `{"t":"ping","ts":123.4}` → Host trả `{"t":"pong","ts":123.4}` |
 | Viewer → Host | `{"t":"keyframe"}` — yêu cầu keyframe |
+| Viewer → Host | `{"t":"quality","level":3}` — mức 1 (mượt) .. 5 (nét); Host đổi bitrate, FPS, độ rộng. Phiên mới bắt đầu ở mức 3 |
 
 ### 3.4. File và clipboard trên kênh `files`
 

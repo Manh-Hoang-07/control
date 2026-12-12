@@ -43,6 +43,8 @@ public:
     void sendText(const std::string& utf8);
     void sendReleaseAll();
     void requestKeyframe();
+    // Mức 1 (mượt) .. 5 (nét). Gửi ngay nếu kênh đã mở, và gửi lại khi kênh vừa mở.
+    void setQuality(int level);
 
     // Kênh files.
     bool sendFileText(const nlohmann::json& message);
@@ -70,6 +72,7 @@ private:
     std::atomic<bool> closed_{false};
     std::atomic<bool> finished_{false};
     std::atomic<bool> connected_{false};
+    std::atomic<int> quality_{3};
     std::atomic<uint16_t> motionSeq_{0};
     std::atomic<uint16_t> eventSeq_{0};
     uint16_t lastCursorSeq_ = 0;

@@ -231,7 +231,10 @@ void ViewerSession::setupChannel(const std::shared_ptr<rtc::DataChannel>& ch) {
     ch->onOpen([weak, label] {
         auto s = weak.lock();
         if (!s) return;
-        if (label == "control") s->requestKeyframe();
+        if (label == "control") {
+            s->setQuality(s->quality_);
+            s->requestKeyframe();
+        }
         if (label == "files" && s->cb_.onFilesOpen) s->cb_.onFilesOpen();
     });
     if (ch->isOpen() && label == "files" && cb_.onFilesOpen) cb_.onFilesOpen();
@@ -383,6 +386,19 @@ void ViewerSession::sendReleaseAll() {
         ch = events_;
     }
     sendBinary(ch, std::move(msg));
+}
+
+void ViewerSession::setQuality(int level) {
+    quality_ = level;
+    std::shared_ptr<rtc::DataChannel> ch;
+    {
+        std::lock_guard lock(mutex_);
+        ch = control_;
+    }
+    try {
+        if (ch && ch->isOpen()) ch->send(json{{"t", "quality"}, {"level", level}}.dump());
+    } catch (...) {
+    }
 }
 
 void ViewerSession::requestKeyframe() {

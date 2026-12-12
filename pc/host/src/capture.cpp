@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <numeric>
 #include <thread>
 
@@ -365,6 +366,7 @@ void GdiCapture::releaseBitmap() {
     previousBitmap_ = nullptr;
     screenDc_ = nullptr;
     pixels_ = nullptr;
+    lastFrame_.clear();
 }
 
 bool GdiCapture::createBitmap() {
@@ -568,6 +570,17 @@ ScreenCapture::Status GdiCapture::next(
             return Status::Lost;
         }
     } else {
+        // BitBlt luôn trả về ảnh, kể cả khi không có gì đổi (con trỏ đã vẽ vào ảnh nên di chuột vẫn
+        // tính là đổi). Ảnh trùng thì không tải lên GPU và không mã hóa; pipeline tự gửi lại mỗi giây.
+        // Phép đo chẩn đoán giữ nguyên mọi frame để đo đúng tốc độ.
+        if (!diagnosticPixelStats_) {
+            const auto* current = static_cast<const uint8_t*>(pixels_);
+            const size_t bytes = static_cast<size_t>(width_) * height_ * 4;
+            if (lastFrame_.size() == bytes && std::memcmp(lastFrame_.data(), current, bytes) == 0) {
+                return Status::Timeout;
+            }
+            lastFrame_.assign(current, current + bytes);
+        }
         context_->UpdateSubresource(texture_.Get(), 0, nullptr, pixels_,
                                     static_cast<UINT>(width_ * 4), 0);
     }
@@ -585,7 +598,15 @@ ScreenCapture::Status GdiCapture::next(
 
 // ---------- chọn backend ----------
 
-std::unique_ptr<ScreenCapture> createCapture(int outputIndex) {
+namespace {
+std::atomic<bool> g_wgcDisabled{false};
+}
+
+void disableWgc() {
+    g_wgcDisabled = true;
+}
+
+std::unique_ptr<ScreenCapture> createCapture(int outputIndex, bool secureDesktop) {
     if (!g_preferWgc) {
         auto dxgi = std::make_unique<DxgiCapture>();
         if (dxgi->init(outputIndex)) {
@@ -600,10 +621,12 @@ std::unique_ptr<ScreenCapture> createCapture(int outputIndex) {
                 rd::hr(dxgi->lastError()));
         }
     }
-    auto wgc = std::make_unique<WgcCapture>();
-    if (wgc->init(outputIndex)) {
-        log("Chụp màn hình: {} {}x{} trên {}", wgc->backend(), wgc->width(), wgc->height(), wgc->adapterName());
-        return wgc;
+    if (!secureDesktop && !g_wgcDisabled) {
+        auto wgc = std::make_unique<WgcCapture>();
+        if (wgc->init(outputIndex)) {
+            log("Chụp màn hình: {} {}x{} trên {}", wgc->backend(), wgc->width(), wgc->height(), wgc->adapterName());
+            return wgc;
+        }
     }
     auto gdi = std::make_unique<GdiCapture>();
     if (gdi->init(outputIndex)) {

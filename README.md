@@ -70,19 +70,22 @@ trên GitHub Actions), kết nối qua Internet.
 
 Bộ cài được tạo tại `dist/RemoteDeskHost-Setup.exe` khi build Windows và được đính
 kèm trong artifact `remotedesk-host-windows-x64` của GitHub Actions. Đây là bản chưa
-ký số nên Windows có thể cảnh báo SmartScreen. Service chạy dưới LocalSystem để
-quản lý tiến trình, còn Host chạy bằng token của người dùng đang đăng nhập để giữ
-identity DPAPI hiện có và truy cập desktop tương tác. Service tự khởi động lại Host
-nếu tiến trình thoát; khi tiếp quản, nó dừng Host cũ trong thư mục cài RemoteDesk
+ký số nên Windows có thể cảnh báo SmartScreen. Service chạy dưới LocalSystem và
+khởi chạy Host cũng bằng SYSTEM trong phiên console, để xem và điều khiển được màn hình
+khóa, đăng nhập và UAC (chưa kiểm thử end-to-end). Hộp thoại chọn file và clipboard chạy
+trong tiến trình phụ mang quyền người dùng, và bị từ chối khi máy đang khóa.
+Service tự khởi động lại Host nếu tiến trình thoát; khi tiếp quản, nó dừng Host cũ trong thư mục cài RemoteDesk
 ở cùng phiên để tránh đăng ký trùng ID. Cài đặt cần quyền Administrator; gỡ bộ cài sẽ dừng và xóa Service.
-Khi cài lại Host đã ghép, có thể để trống mã ghép; identity trong
-`%LOCALAPPDATA%\RemoteDesk` được giữ nguyên cho cùng tài khoản Windows.
+Khi cài lại Host đã ghép, có thể để trống mã ghép. Identity được lưu cho cả máy tại
+`%ProgramData%\RemoteDesk\secure` (chỉ SYSTEM và Administrators đọc được, mã hóa bằng
+DPAPI phạm vi máy); lần chạy đầu sau khi nâng cấp, identity cũ trong
+`%LOCALAPPDATA%\RemoteDesk` được chuyển sang đó nên ID không đổi.
 Nếu Host chưa xuất hiện online, kiểm tra trạng thái bằng
-`Get-Service RemoteDeskHost` và xem log tại
-`%ProgramData%\RemoteDesk\service.log` cùng
-`%LOCALAPPDATA%\RemoteDesk\host.log`.
+`Get-Service RemoteDeskHost` và xem log tại `%ProgramData%\RemoteDesk\service.log`
+(cần quyền Administrator) cùng `%ProgramData%\RemoteDesk\host.log` (mở trực tiếp theo
+đường dẫn; thư mục không cho người dùng thường liệt kê).
 
-Giữ nguyên `%LOCALAPPDATA%\RemoteDesk` khi cập nhật Host để giữ identity/ID. Mã ghép
+Giữ nguyên `%ProgramData%\RemoteDesk\secure` khi cập nhật Host để giữ identity/ID. Mã ghép
 chỉ dùng một lần và phải được nhập trên máy Windows dự định ghép. Account store
 được lưu tại `/var/lib/remotedesk/accounts.json` khi cài VPS bằng installer; sao
 lưu file này cùng `hosts.json`.
@@ -158,6 +161,19 @@ Thao tác trên điện thoại:
 | Giữ rồi kéo | Kéo thả | Giữ = click phải |
 | Chụm 2 ngón | Phóng to khung nhìn | Phóng to khung nhìn |
 
+### Mượt hay nét
+
+Web, app Windows (**Phiên → Mượt / Nét…**) và app iOS có thanh kéo 5 mức, đổi được ngay trong phiên
+và được nhớ cho lần sau. Mạng yếu thì kéo về phía **Mượt**.
+
+| Mức | Rộng tối đa | FPS | Bitrate |
+|---|---|---|---|
+| 1 | 960 | 15 | 0,5 Mbps |
+| 2 | 1280 | 24 | 1,2 Mbps |
+| 3 (mặc định) | 1600 | 30 | 3 Mbps |
+| 4 | 1920 | 30 | 6 Mbps |
+| 5 | theo tham số Host (mặc định 1920, 60 fps, 12 Mbps) | | |
+
 ### Truyền file và clipboard
 
 Trong phiên điều khiển, web client có các nút gửi/lấy file và gửi/đọc clipboard; app iOS
@@ -181,9 +197,9 @@ xuất **IPA chưa ký** (artifact `RemoteDesk-ios-unsigned`).
 
 ## Giới hạn hiện tại (Giai đoạn 0)
 
-- Host được quản lý bởi Windows Service và chạy ẩn trong phiên người dùng tương tác. Việc cài Service
-  không đồng nghĩa đã xác nhận điều khiển được màn hình khóa, hộp thoại UAC hay màn hình đăng nhập;
-  xem [kế hoạch Host màn hình khóa](docs/ke_hoach_lock_screen.md).
+- Host được quản lý bởi Windows Service và chạy ẩn bằng SYSTEM trong phiên console. Điều khiển màn
+  hình khóa, hộp thoại UAC và màn hình đăng nhập đã triển khai nhưng chưa xác nhận trên máy thật;
+  Ctrl+Alt+Del từ xa chưa hoạt động; xem [kế hoạch Host màn hình khóa](docs/ke_hoach_lock_screen.md).
 - Chưa có âm thanh (Giai đoạn 2), chưa triển khai/kiểm thử TURN. Signaling đã hỗ trợ cấp TURN REST
   credential ngắn hạn khi được cấu hình; xem [kế hoạch Internet](docs/ke_hoach_internet.md).
 - Bitrate cố định, chưa tự thích nghi theo mạng.

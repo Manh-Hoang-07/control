@@ -82,11 +82,31 @@ final class PeerSession: NSObject {
     private var frozenTicks = 0
     private var statsTicks = 0
 
+    // Chất lượng 1 (mượt, ít băng thông) .. 5 (nét); Host quyết định thông số theo mức.
+    private static let qualityKey = "quality"
+    private var qualitySent = false
+    static var savedQuality: Int {
+        let level = UserDefaults.standard.integer(forKey: qualityKey)
+        return (1...5).contains(level) ? level : 3
+    }
+
+    func setQuality(_ level: Int) {
+        UserDefaults.standard.set(level, forKey: Self.qualityKey)
+        sendControl(["t": "quality", "level": level])
+    }
+
+    private func trySendQuality() {
+        guard !qualitySent, !ended, channels["control"]?.readyState == .open else { return }
+        qualitySent = true
+        sendControl(["t": "quality", "level": Self.savedQuality])
+    }
+
     // MARK: - vòng đời
 
     func connect(_ config: SessionConfig) {
         hostId = config.hostId
         authenticated = false
+        qualitySent = false
         log.startSession(hostId: config.hostId)
         log.write("Kết nối signaling \(config.server)")
         signaling.onMessage = { [weak self] m in self?.handleSignal(m) }
@@ -785,6 +805,7 @@ extension PeerSession: RTCPeerConnectionDelegate {
             dataChannel.delegate = self
             self.channels[dataChannel.label] = dataChannel
             self.tryAttachInput()
+            self.trySendQuality()
         }
     }
 
@@ -801,7 +822,10 @@ extension PeerSession: RTCPeerConnectionDelegate {
 
 extension PeerSession: RTCDataChannelDelegate {
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        DispatchQueue.main.async { self.tryAttachInput() }
+        DispatchQueue.main.async {
+            self.tryAttachInput()
+            self.trySendQuality()
+        }
     }
 
     func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {

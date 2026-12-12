@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -18,7 +19,12 @@ struct PipelineParams {
     int fps = 60;
     int bitrateKbps = 12000;
     int maxWidth = 1920;
+    bool operator==(const PipelineParams&) const = default;
 };
+
+// Mức chất lượng viewer chọn: 1 (mượt, ít băng thông) .. 5 (nét, đúng tham số dòng lệnh).
+constexpr int kDefaultQuality = 3;
+PipelineParams qualityParams(const PipelineParams& limit, int level);
 
 struct PipelineCallbacks {
     std::function<void(const EncodedFrame&)> onVideo;
@@ -35,6 +41,8 @@ public:
     ~Pipeline();
     void start(const PipelineParams& params, PipelineCallbacks callbacks);
     void stop();
+    // Đổi thông số khi đang chạy: bộ chụp và bộ mã hóa được khởi tạo lại.
+    void update(const PipelineParams& params);
     void requestKeyframe() { keyframeRequested_ = true; wake(); }
 
 private:
@@ -43,7 +51,11 @@ private:
     void captureLoop(ScreenCapture& capture);
     void wake();
 
-    PipelineParams params_;
+    PipelineParams params_;  // của epoch hiện tại
+    PipelineParams pending_;  // bảo vệ bởi mutex_
+    bool changed_ = false;     // bảo vệ bởi mutex_
+    // Mốc thời gian chung cho mọi epoch: timestamp video không được lùi khi khởi tạo lại.
+    std::chrono::steady_clock::time_point clockBase_{};
     PipelineCallbacks cb_;
     std::thread thread_;
     std::atomic<bool> stop_{false};

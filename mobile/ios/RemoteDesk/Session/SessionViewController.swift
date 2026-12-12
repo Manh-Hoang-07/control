@@ -93,6 +93,9 @@ final class SessionViewController: UIViewController {
     private let touchView = TouchForwardingView(frame: .zero)
     private let toolbar = UIStackView()
     private let statsLabel = UILabel()
+    private let qualityPanel = UIView()
+    private let qualityLabel = UILabel()
+    private let qualitySlider = UISlider()
     private let statusLabel = UILabel()
     private let kbdField = UITextField()
     private let modeButton = UIButton(type: .system)
@@ -153,6 +156,7 @@ final class SessionViewController: UIViewController {
 
         setupStatus()
         setupToolbar()
+        setupQualityPanel()
         setupKeyboard()
 
         NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground),
@@ -280,6 +284,7 @@ final class SessionViewController: UIViewController {
         [modeButton,
          makeIconButton("keyboard", #selector(toggleKeyboard)),
          makeIconButton("1.magnifyingglass", #selector(resetZoom)),
+         makeIconButton("slider.horizontal.3", #selector(toggleQualityPanel)),
          makeIconButton("chart.bar.xaxis", #selector(toggleStats)),
          makeIconButton("arrow.left.arrow.right", #selector(transferMenuTapped)),
          makeIconButton("xmark", #selector(disconnectTapped))].forEach { toolbar.addArrangedSubview($0) }
@@ -293,6 +298,80 @@ final class SessionViewController: UIViewController {
             toolbar.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 4),
             toolbar.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -4),
         ])
+    }
+
+    // MARK: - thanh kéo mượt / nét
+
+    private static let qualityNames = ["Tiết kiệm nhất · 960p, 15 fps", "Mượt · 1280p, 24 fps",
+                                       "Cân bằng · 1600p, 30 fps", "Nét · 1920p, 30 fps", "Cao nhất · 1920p, 60 fps"]
+
+    private func setupQualityPanel() {
+        qualityPanel.backgroundColor = UIColor(white: 0.1, alpha: 0.92)
+        qualityPanel.layer.cornerRadius = 14
+        qualityPanel.isHidden = true
+        qualityPanel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(qualityPanel)
+
+        qualityLabel.textColor = .white
+        qualityLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        qualityLabel.textAlignment = .center
+
+        qualitySlider.minimumValue = 1
+        qualitySlider.maximumValue = 5
+        qualitySlider.value = Float(PeerSession.savedQuality)
+        qualitySlider.addTarget(self, action: #selector(qualityMoved), for: .valueChanged)
+        qualitySlider.addTarget(self, action: #selector(qualityReleased),
+                                for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        updateQualityLabel()
+
+        let low = UILabel()
+        low.text = "Mượt"
+        let high = UILabel()
+        high.text = "Nét"
+        [low, high].forEach {
+            $0.textColor = .lightGray
+            $0.font = .systemFont(ofSize: 12)
+            $0.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        let row = UIStackView(arrangedSubviews: [low, qualitySlider, high])
+        row.spacing = 10
+        row.alignment = .center
+        let column = UIStackView(arrangedSubviews: [qualityLabel, row])
+        column.axis = .vertical
+        column.spacing = 6
+        column.translatesAutoresizingMaskIntoConstraints = false
+        qualityPanel.addSubview(column)
+
+        NSLayoutConstraint.activate([
+            qualityPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            qualityPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            qualityPanel.widthAnchor.constraint(equalToConstant: 340),
+            column.leadingAnchor.constraint(equalTo: qualityPanel.leadingAnchor, constant: 14),
+            column.trailingAnchor.constraint(equalTo: qualityPanel.trailingAnchor, constant: -14),
+            column.topAnchor.constraint(equalTo: qualityPanel.topAnchor, constant: 10),
+            column.bottomAnchor.constraint(equalTo: qualityPanel.bottomAnchor, constant: -10),
+        ])
+    }
+
+    private var qualityLevel: Int { Int(qualitySlider.value.rounded()) }
+
+    private func updateQualityLabel() {
+        qualityLabel.text = Self.qualityNames[qualityLevel - 1]
+    }
+
+    @objc private func toggleQualityPanel() {
+        qualityPanel.isHidden.toggle()
+    }
+
+    @objc private func qualityMoved() {
+        updateQualityLabel()
+    }
+
+    // Chỉ gửi khi thả tay: mỗi lần đổi mức Host phải khởi tạo lại bộ mã hóa.
+    @objc private func qualityReleased() {
+        qualitySlider.value = Float(qualityLevel)
+        updateQualityLabel()
+        session.setQuality(qualityLevel)
     }
 
     private func setupKeyboard() {

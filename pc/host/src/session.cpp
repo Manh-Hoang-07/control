@@ -126,6 +126,9 @@ void Session::onControlText(const std::string& text) {
         const std::string t = m.value("t", "");
         if (t == "ping") {
             if (control_ && control_->isOpen()) control_->send(json{{"t", "pong"}, {"ts", m.value("ts", 0.0)}}.dump());
+        } else if (t == "quality") {
+            const int level = m.value("level", 0);
+            if (level >= 1 && level <= 5) cb_.onQuality(level);
         } else if (t == "keyframe") {
             cb_.onKeyframeRequest();
         }

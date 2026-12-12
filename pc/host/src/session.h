@@ -24,6 +24,7 @@ public:
         std::function<void(std::string message)> onFileText;
         std::function<void(std::vector<std::byte> data)> onFileData;
         std::function<void()> onKeyframeRequest;
+        std::function<void(int level)> onQuality;
         std::function<void(bool connected)> onState;
     };
 

@@ -85,9 +85,19 @@
       <button id="btn-clipboard-get" type="button" title="Đọc clipboard máy này">←📋</button>
       <button id="btn-zoom" type="button" title="Bỏ phóng to">1:1</button>
       <button id="btn-fullscreen" type="button" title="Toàn màn hình">⛶</button>
+      <button id="btn-quality" type="button" title="Mượt hoặc nét">🎚</button>
       <button id="btn-stats" type="button" title="Thống kê">📊</button>
       <button id="btn-disconnect" type="button" class="danger" title="Ngắt kết nối">✕</button>
     </nav>
+
+    <div id="quality" hidden>
+      <div id="quality-label"></div>
+      <div class="quality-row">
+        <span>Mượt</span>
+        <input id="quality-slider" type="range" min="1" max="5" step="1" aria-label="Mượt hoặc nét">
+        <span>Nét</span>
+      </div>
+    </div>
 
     <input id="file-upload" type="file" hidden>
     <div id="transfer-status" hidden role="status">
