@@ -216,7 +216,7 @@ bool runLinkWindow(const std::string& defaultEmail, const std::string& serverLab
     wc.lpszClassName = L"RemoteDeskLinkDialog";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = CreateSolidBrush(RGB(255, 255, 255));
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
     RegisterClassExW(&wc);
 
     HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"RemoteDesk Host — Liên kết tài khoản",

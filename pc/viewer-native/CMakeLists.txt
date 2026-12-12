@@ -19,6 +19,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 add_executable(remotedesk-viewer WIN32
   src/main.cpp
+  ../assets/app.rc
   src/api.cpp
   src/session.cpp
   src/decoder.cpp

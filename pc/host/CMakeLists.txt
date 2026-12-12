@@ -20,6 +20,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 add_executable(remotedesk-host
   src/main.cpp
+  ../assets/app.rc
   src/config.cpp
   src/capture.cpp
   src/capture_wgc.cpp
